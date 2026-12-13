@@ -123,19 +123,35 @@ class TestClassifyQueryNode(unittest.TestCase):
         cases = [
             (
                 "What is your return policy?",
-                {"intent": "knowledge_query", "order_id": None},
+                {
+                    "intent": "knowledge_query",
+                    "order_id": None,
+                    "requested_action": "none",
+                },
             ),
             (
                 "Where is my order ORD1024?",
-                {"intent": "order_tracking", "order_id": "ORD1024"},
+                {
+                    "intent": "order_tracking",
+                    "order_id": "ORD1024",
+                    "requested_action": "none",
+                },
             ),
             (
                 "My laptop arrived damaged",
-                {"intent": "complaint", "order_id": None},
+                {
+                    "intent": "complaint",
+                    "order_id": None,
+                    "requested_action": "none",
+                },
             ),
             (
                 "I want to talk to a human manager",
-                {"intent": "human_escalation", "order_id": None},
+                {
+                    "intent": "human_escalation",
+                    "order_id": None,
+                    "requested_action": "none",
+                },
             ),
         ]
 
@@ -157,7 +173,11 @@ class TestClassifyQueryNode(unittest.TestCase):
         result = node({"query": "Track ORD1024"})
         self.assertEqual(
             result,
-            {"intent": "order_tracking", "order_id": "ORD1024"},
+            {
+                "intent": "order_tracking",
+                "order_id": "ORD1024",
+                "requested_action": "none",
+            },
         )
 
     def test_rejects_empty_or_whitespace_query(self) -> None:
@@ -299,6 +319,120 @@ class TestAgentToolsAndNodes(unittest.TestCase):
         )
         self.assertIsNone(missing["order_details"])
         self.assertIn("order ID", missing["answer"])
+
+    def test_order_lookup_node_sqlite_strict_ownership_and_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            db_path = Path(tmp_dir) / "order_node.db"
+            initialize_database(db_path)
+            node = make_order_lookup_node(db_path=db_path)
+
+            # Valid owner lookup succeeds.
+            own = node(
+                {
+                    "query": "Where is ORD1024?",
+                    "order_id": "ORD1024",
+                    "customer_id": "CUST100",
+                }
+            )
+            self.assertIsNotNone(own["order_details"])
+            self.assertEqual(own["order_details"]["product"], "Laptop")
+            self.assertIn("Shipped", own["answer"])
+
+            # Cross-customer lookup is denied without leaking order info.
+            other = node(
+                {
+                    "query": "Where is ORD1025?",
+                    "order_id": "ORD1025",
+                    "customer_id": "CUST100",
+                }
+            )
+            self.assertIsNone(other["order_details"])
+            self.assertNotIn("Headphones", other["answer"])
+            self.assertNotIn("Delivered", other["answer"])
+
+            # Missing customer_id is blocked under strict ownership.
+            no_cust = node({"query": "Where is ORD1024?", "order_id": "ORD1024"})
+            self.assertIsNone(no_cust["order_details"])
+            self.assertEqual(no_cust["missing_info"], ["customer_id"])
+
+            # Malformed order ID prompts cleanly.
+            bad_id = node(
+                {
+                    "query": "Where is 1234?",
+                    "order_id": "1234",
+                    "customer_id": "CUST100",
+                }
+            )
+            self.assertIsNone(bad_id["order_details"])
+            self.assertEqual(bad_id["missing_info"], ["order_id"])
+
+    def test_complaint_node_asks_for_missing_order_id_then_saves_to_sqlite(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            db_path = Path(tmp_dir) / "complaint_node.db"
+            initialize_database(db_path)
+            node = make_complaint_node(db_path=db_path)
+
+            # Missing order_id on delayed-order complaint asks follow-up question.
+            prompt_state = node(
+                {
+                    "query": "I want to raise a complaint about my delayed order.",
+                    "customer_id": "CUST100",
+                    "order_id": None,
+                }
+            )
+            self.assertIsNone(prompt_state["ticket"])
+            self.assertEqual(prompt_state["missing_info"], ["order_id"])
+            self.assertIn("order ID", prompt_state["answer"])
+
+            # Once order_id is provided, ticket is persisted to SQLite.
+            created_state = node(
+                {
+                    "query": "I want to raise a complaint about my delayed order.",
+                    "customer_id": "CUST100",
+                    "order_id": "ORD1024",
+                }
+            )
+            self.assertIsNotNone(created_state["ticket"])
+            assert created_state["ticket"] is not None
+            self.assertEqual(created_state["ticket"]["ticket_id"], "TKT003")
+            self.assertIn("TKT003", created_state["answer"])
+            self.assertIsNotNone(get_ticket("TKT003", db_path=db_path))
+
+    def test_complaint_node_requires_confirmation_for_refund_and_blocks_auto_refund(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            db_path = Path(tmp_dir) / "refund_gate.db"
+            initialize_database(db_path)
+            node = make_complaint_node(db_path=db_path)
+
+            unconfirmed = node(
+                {
+                    "query": "Give me a refund for ORD1024",
+                    "customer_id": "CUST100",
+                    "order_id": "ORD1024",
+                    "requested_action": "refund",
+                    "confirmed": False,
+                }
+            )
+            self.assertIsNone(unconfirmed["ticket"])
+            self.assertTrue(unconfirmed["needs_confirmation"])
+            self.assertIn("confirm", unconfirmed["answer"].lower())
+            self.assertIn("not executed", unconfirmed["answer"].lower())
+
+            confirmed = node(
+                {
+                    "query": "Yes, create a refund review request for ORD1024",
+                    "customer_id": "CUST100",
+                    "order_id": "ORD1024",
+                    "requested_action": "refund",
+                    "confirmed": True,
+                }
+            )
+            self.assertFalse(confirmed["needs_confirmation"])
+            self.assertIsNotNone(confirmed["ticket"])
+            assert confirmed["ticket"] is not None
+            self.assertEqual(confirmed["ticket"]["ticket_id"], "TKT003")
+            self.assertIn("not executed", confirmed["answer"].lower())
+            self.assertIn("TKT003", confirmed["answer"])
 
     def test_complaint_and_escalation_nodes_create_distinct_outcomes(self) -> None:
         tickets: list[dict] = []
