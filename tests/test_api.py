@@ -3,12 +3,62 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+from langchain_core.documents import Document
+from langchain_core.messages import AIMessage
+from langchain_core.runnables import RunnableLambda
 from pydantic import ValidationError
 
+from agent.state import QueryClassification
 from backend.main import create_app
 from backend.schemas import ChatRequest, CreateTicketRequest
+
+
+class FakeStructuredClassifier:
+    """Deterministic structured classifier test double for API tests."""
+
+    def with_structured_output(self, _schema):
+        def _classify(prompt: str) -> QueryClassification:
+            customer_query = prompt.split("Customer query:\n", maxsplit=1)[-1].lower()
+            order_id = None
+            if "ord1024" in customer_query:
+                order_id = "ORD1024"
+            elif "ord1025" in customer_query:
+                order_id = "ORD1025"
+
+            if "refund" in customer_query:
+                return QueryClassification(
+                    intent="complaint",
+                    order_id=order_id,
+                    requested_action="refund",
+                )
+            if "human" in customer_query or "manager" in customer_query:
+                return QueryClassification(
+                    intent="human_escalation",
+                    order_id=order_id,
+                    requested_action="none",
+                )
+            if "complaint" in customer_query or "delayed" in customer_query:
+                return QueryClassification(
+                    intent="complaint",
+                    order_id=order_id,
+                    requested_action="none",
+                )
+            if "order" in customer_query:
+                return QueryClassification(
+                    intent="order_tracking",
+                    order_id=order_id,
+                    requested_action="none",
+                )
+            return QueryClassification(
+                intent="knowledge_query",
+                order_id=None,
+                requested_action="none",
+            )
+
+        return RunnableLambda(_classify)
 
 
 class TestApiSchemasAndHealth(unittest.TestCase):
@@ -45,6 +95,137 @@ class TestApiSchemasAndHealth(unittest.TestCase):
             )
             self.assertTrue(db_path.exists())
             self.assertIsNotNone(application.state.agent_graph)
+
+
+class TestChatEndpoint(unittest.TestCase):
+    """Step 2 tests for POST /chat across all LangGraph workflows."""
+
+    def _create_test_app(self, db_path: Path):
+        return create_app(
+            db_path=db_path,
+            classifier_model=FakeStructuredClassifier(),
+            rag_chat_model=RunnableLambda(
+                lambda _prompt: AIMessage(
+                    content="Returns are accepted within 30 days of delivery."
+                )
+            ),
+        )
+
+    def test_chat_handles_knowledge_query_with_sources(self) -> None:
+        fake_chunks = [
+            Document(
+                page_content="Returns are accepted within 30 days.",
+                metadata={"source": "return_policy.pdf", "page": 0},
+            )
+        ]
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            application = self._create_test_app(Path(tmp_dir) / "chat_rag.db")
+            with patch("agent.nodes.retrieve_relevant_chunks", return_value=fake_chunks):
+                with TestClient(application) as client:
+                    response = client.post(
+                        "/chat",
+                        json={"query": "What is your return policy?"},
+                    )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["intent"], "knowledge_query")
+        self.assertEqual(body["answer"], "Returns are accepted within 30 days of delivery.")
+        self.assertEqual(body["sources"], [{"source": "return_policy.pdf", "page": 1}])
+
+    def test_chat_handles_order_tracking_with_strict_ownership(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            application = self._create_test_app(Path(tmp_dir) / "chat_orders.db")
+            with TestClient(application) as client:
+                own = client.post(
+                    "/chat",
+                    json={
+                        "query": "Where is my order ORD1024?",
+                        "customer_id": "CUST100",
+                    },
+                )
+                other = client.post(
+                    "/chat",
+                    json={"query": "Where is my order ORD1025?"},
+                    headers={"X-Customer-Id": "CUST100"},
+                )
+
+        self.assertEqual(own.status_code, 200)
+        self.assertEqual(own.json()["intent"], "order_tracking")
+        self.assertEqual(own.json()["order_details"]["product"], "Laptop")
+        self.assertIn("Shipped", own.json()["answer"])
+
+        self.assertEqual(other.status_code, 200)
+        self.assertIsNone(other.json()["order_details"])
+        self.assertNotIn("Headphones", other.json()["answer"])
+
+    def test_chat_handles_complaint_missing_info_escalation_and_refund_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            application = self._create_test_app(Path(tmp_dir) / "chat_tickets.db")
+            with TestClient(application) as client:
+                missing = client.post(
+                    "/chat",
+                    json={
+                        "query": "I want to raise a complaint about my delayed order.",
+                        "customer_id": "CUST100",
+                    },
+                )
+                created = client.post(
+                    "/chat",
+                    json={
+                        "query": "My delayed order is ORD1024",
+                        "customer_id": "CUST100",
+                    },
+                )
+                escalated = client.post(
+                    "/chat",
+                    json={
+                        "query": "Connect me to a human manager",
+                        "customer_id": "CUST100",
+                    },
+                )
+                refund_unconfirmed = client.post(
+                    "/chat",
+                    json={
+                        "query": "Give me a refund for ORD1024",
+                        "customer_id": "CUST100",
+                    },
+                )
+                refund_confirmed = client.post(
+                    "/chat",
+                    json={
+                        "query": "Confirm refund request for ORD1024",
+                        "customer_id": "CUST100",
+                        "confirmed": True,
+                    },
+                )
+
+        self.assertEqual(missing.status_code, 200)
+        self.assertEqual(missing.json()["missing_info"], ["order_id"])
+        self.assertIsNone(missing.json()["ticket"])
+
+        self.assertEqual(created.status_code, 200)
+        self.assertEqual(created.json()["ticket"]["ticket_id"], "TKT003")
+
+        self.assertEqual(escalated.status_code, 200)
+        self.assertTrue(escalated.json()["escalated"])
+        self.assertEqual(escalated.json()["ticket"]["ticket_id"], "TKT004")
+
+        self.assertEqual(refund_unconfirmed.status_code, 200)
+        self.assertTrue(refund_unconfirmed.json()["needs_confirmation"])
+        self.assertIsNone(refund_unconfirmed.json()["ticket"])
+
+        self.assertEqual(refund_confirmed.status_code, 200)
+        self.assertFalse(refund_confirmed.json()["needs_confirmation"])
+        self.assertEqual(refund_confirmed.json()["ticket"]["ticket_id"], "TKT005")
+
+    def test_chat_rejects_blank_query_with_422(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            application = self._create_test_app(Path(tmp_dir) / "chat_validation.db")
+            with TestClient(application) as client:
+                response = client.post("/chat", json={"query": "   "})
+
+        self.assertEqual(response.status_code, 422)
 
 
 if __name__ == "__main__":

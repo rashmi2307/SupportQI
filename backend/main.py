@@ -9,6 +9,7 @@ from fastapi import FastAPI, HTTPException, Request
 from langgraph.graph.state import CompiledStateGraph
 
 from agent.graph import compile_agent_graph
+from backend.routes.chat import router as chat_router
 from backend.schemas import HealthResponse
 from database.connection import db_session, resolve_db_path
 from database.models import initialize_database
@@ -53,6 +54,7 @@ def create_app(
             ) from exc
         return HealthResponse(status="ok", database="connected")
 
+    application.include_router(chat_router)
     return application
 
 
