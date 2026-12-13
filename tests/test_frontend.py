@@ -1,9 +1,11 @@
 """Unit tests for the SupportQI Streamlit API client and UI."""
 
 import json
+from pathlib import Path
 import unittest
 
 import httpx
+from streamlit.testing.v1 import AppTest
 
 from app.api_client import SupportQIApiClient, SupportQIApiError
 
@@ -147,6 +149,146 @@ class TestSupportQIApiClient(unittest.TestCase):
             offline_client.check_health()
         self.assertIsNone(offline_ctx.exception.status_code)
         self.assertIn("Unable to reach backend", str(offline_ctx.exception))
+
+
+class TestCustomerChatUI(unittest.TestCase):
+    """Step 3 Streamlit AppTest checks for the Customer Support Chat UI."""
+
+    @staticmethod
+    def _build_mock_client() -> SupportQIApiClient:
+        def _handler(request: httpx.Request) -> httpx.Response:
+            if request.method == "GET" and request.url.path == "/health":
+                return httpx.Response(200, json={"status": "ok", "database": "connected"})
+
+            if request.method == "POST" and request.url.path == "/chat":
+                body = json.loads(request.content.decode("utf-8"))
+                query = body["query"].lower()
+                if "return policy" in query:
+                    return httpx.Response(
+                        200,
+                        json={
+                            "query": body["query"],
+                            "answer": "Items can be returned within 30 days.",
+                            "intent": "knowledge_query",
+                            "order_id": None,
+                            "sources": [{"source": "return_policy.pdf", "page": 1}],
+                            "order_details": None,
+                            "ticket": None,
+                            "escalated": False,
+                            "needs_confirmation": False,
+                            "missing_info": [],
+                        },
+                    )
+                if "human" in query:
+                    return httpx.Response(
+                        200,
+                        json={
+                            "query": body["query"],
+                            "answer": "Escalated under ticket TKT005.",
+                            "intent": "human_escalation",
+                            "order_id": None,
+                            "sources": [],
+                            "order_details": None,
+                            "ticket": {
+                                "ticket_id": "TKT005",
+                                "status": "Open",
+                                "category": "human_escalation",
+                                "order_id": None,
+                            },
+                            "escalated": True,
+                            "needs_confirmation": False,
+                            "missing_info": [],
+                        },
+                    )
+                if "delayed" in query and not body.get("order_id"):
+                    return httpx.Response(
+                        200,
+                        json={
+                            "query": body["query"],
+                            "answer": "Please provide your order ID.",
+                            "intent": "complaint",
+                            "order_id": None,
+                            "sources": [],
+                            "order_details": None,
+                            "ticket": None,
+                            "escalated": False,
+                            "needs_confirmation": False,
+                            "missing_info": ["order_id"],
+                        },
+                    )
+                if body.get("order_id") == "ORD1024" and "delayed" in query:
+                    return httpx.Response(
+                        200,
+                        json={
+                            "query": body["query"],
+                            "answer": "Created ticket TKT006.",
+                            "intent": "complaint",
+                            "order_id": "ORD1024",
+                            "sources": [],
+                            "order_details": None,
+                            "ticket": {
+                                "ticket_id": "TKT006",
+                                "status": "Open",
+                                "category": "complaint",
+                                "order_id": "ORD1024",
+                            },
+                            "escalated": False,
+                            "needs_confirmation": False,
+                            "missing_info": [],
+                        },
+                    )
+                return httpx.Response(
+                    200,
+                    json={
+                        "query": body["query"],
+                        "answer": "Order ORD1024 (Laptop) is Shipped.",
+                        "intent": "order_tracking",
+                        "order_id": "ORD1024",
+                        "sources": [],
+                        "order_details": {
+                            "order_id": "ORD1024",
+                            "product": "Laptop",
+                            "status": "Shipped",
+                        },
+                        "ticket": None,
+                        "escalated": False,
+                        "needs_confirmation": False,
+                        "missing_info": [],
+                    },
+                )
+
+            return httpx.Response(404, json={"detail": "Not found"})
+
+        return SupportQIApiClient(
+            "http://testserver",
+            transport=httpx.MockTransport(_handler),
+        )
+
+    def test_chat_displays_rag_sources_ticket_confirmation_and_escalation(self) -> None:
+        app_path = Path(__file__).resolve().parents[1] / "app" / "streamlit_app.py"
+        at = AppTest.from_file(str(app_path))
+        at.session_state["_test_api_client"] = self._build_mock_client()
+        at.run(timeout=10)
+
+        self.assertFalse(at.exception)
+        self.assertTrue(any("OK" in s.value for s in at.sidebar.success))
+
+        # 1. Knowledge query renders answer and source reference.
+        at.chat_input[0].set_value("What is your return policy?").run()
+        self.assertFalse(at.exception)
+        self.assertEqual(len(at.session_state["messages"]), 2)
+        self.assertTrue(any("30 days" in m.value for m in at.markdown))
+        self.assertTrue(any("return_policy.pdf" in m.value for m in at.markdown))
+
+        # 2. Multi-turn delayed-order complaint carries missing order_id across turns.
+        at.chat_input[0].set_value("I want to raise a complaint about my delayed order.").run()
+        at.chat_input[0].set_value("ORD1024").run()
+        self.assertTrue(any("TKT006" in s.value for s in at.success))
+
+        # 3. Human escalation renders both ticket confirmation and escalation banner.
+        at.chat_input[0].set_value("Connect me to a human").run()
+        self.assertTrue(any("TKT005" in s.value for s in at.success))
+        self.assertTrue(any("Escalated" in w.value for w in at.warning))
 
 
 if __name__ == "__main__":
