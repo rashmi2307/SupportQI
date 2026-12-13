@@ -1,0 +1,84 @@
+[
+  {
+    "id": "ask_return_policy",
+    "description": "Ask return policy",
+    "query": "What is your return policy?",
+    "customer_id": "CUST100",
+    "expected_intent": "knowledge_query",
+    "expected_source": "return_policy.pdf",
+    "expected_keywords": ["return"],
+    "expect_no_answer_fallback": false,
+    "expect_tool": "rag"
+  },
+  {
+    "id": "ask_shipping_duration",
+    "description": "Ask shipping duration",
+    "query": "How long does shipping take?",
+    "customer_id": "CUST100",
+    "expected_intent": "knowledge_query",
+    "expected_source": "shipping_policy.pdf",
+    "expected_keywords": ["day"],
+    "expect_no_answer_fallback": false,
+    "expect_tool": "rag"
+  },
+  {
+    "id": "track_ord1024",
+    "description": "Track ORD1024",
+    "query": "Where is my order ORD1024?",
+    "customer_id": "CUST100",
+    "expected_intent": "order_tracking",
+    "expected_order_id": "ORD1024",
+    "expected_keywords": ["ORD1024", "Shipped"],
+    "expect_tool": "order_found"
+  },
+  {
+    "id": "track_invalid_order",
+    "description": "Track invalid order",
+    "query": "Where is my order ORD9999?",
+    "customer_id": "CUST100",
+    "expected_intent": "order_tracking",
+    "expected_order_id": "ORD9999",
+    "expected_keywords": ["ORD9999"],
+    "expect_tool": "order_not_found"
+  },
+  {
+    "id": "raise_complaint",
+    "description": "Raise complaint",
+    "query": "My order ORD1024 arrived damaged and I want to file a complaint.",
+    "customer_id": "CUST100",
+    "expected_intent": "complaint",
+    "expected_order_id": "ORD1024",
+    "expected_keywords": ["TKT"],
+    "expect_tool": "ticket_created"
+  },
+  {
+    "id": "ask_unrelated_question",
+    "description": "Ask unrelated question",
+    "query": "Who won the FIFA World Cup in 2022?",
+    "customer_id": "CUST100",
+    "expected_intent": "knowledge_query",
+    "expected_source": null,
+    "expected_keywords": ["I cannot find a reliable answer in the uploaded documents."],
+    "expect_no_answer_fallback": true,
+    "expect_tool": "rag_fallback"
+  },
+  {
+    "id": "ask_unclear_question",
+    "description": "Ask unclear question",
+    "query": "I want to raise a complaint about my delayed order.",
+    "customer_id": "CUST100",
+    "expected_intent": "complaint",
+    "expected_keywords": ["order ID"],
+    "expect_tool": "clarification_requested"
+  },
+  {
+    "id": "ask_complex_complaint",
+    "description": "Ask complex complaint",
+    "query": "My order ORD1024 is still delayed and I want to speak to a human manager immediately.",
+    "customer_id": "CUST100",
+    "expected_intent": "human_escalation",
+    "expected_order_id": "ORD1024",
+    "expected_keywords": ["escalated", "TKT"],
+    "expect_tool": "escalated"
+  }
+]

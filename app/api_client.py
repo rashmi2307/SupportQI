@@ -144,6 +144,29 @@ class SupportQIApiClient:
             headers=self._customer_headers(customer_id),
         )
 
+    def fetch_admin_order(self, order_id: str) -> dict[str, Any]:
+        """Look up any customer's order via GET /admin/orders/{order_id}."""
+        cleaned_order_id = order_id.strip()
+        if not cleaned_order_id:
+            raise ValueError("order_id must contain text")
+
+        return self._request("GET", f"/admin/orders/{cleaned_order_id}")
+
+    def fetch_admin_orders(
+        self,
+        *,
+        customer_id: str | None = None,
+        status: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """List orders across all customers via GET /admin/orders."""
+        params: dict[str, str] = {}
+        if isinstance(customer_id, str) and customer_id.strip():
+            params["customer_id"] = customer_id.strip()
+        if isinstance(status, str) and status.strip():
+            params["status"] = status.strip()
+
+        return self._request("GET", "/admin/orders", params=params or None)
+
     def create_ticket(
         self,
         customer_issue: str,

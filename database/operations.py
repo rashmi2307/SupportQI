@@ -82,6 +82,79 @@ def get_order_details(
     return dict(row) if row is not None else None
 
 
+def admin_get_order_details(
+    order_id: str,
+    *,
+    db_path: str | Path | None = None,
+) -> dict[str, Any] | None:
+    """Look up any customer's order by ID for admin operations."""
+    normalized_order_id = validate_order_id(order_id)
+    _ensure_database_ready(db_path)
+
+    with db_session(db_path) as connection:
+        row = connection.execute(
+            """
+            SELECT order_id, customer_id, product, status, updated_at
+            FROM orders
+            WHERE order_id = ?
+            """,
+            (normalized_order_id,),
+        ).fetchone()
+
+    return dict(row) if row is not None else None
+
+
+def _query_filtered_rows(
+    *,
+    table: str,
+    columns: str,
+    order_by: str,
+    customer_id: str | None = None,
+    status: str | None = None,
+    category: str | None = None,
+    db_path: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """Run a parameterized SELECT with optional customer, status, and category filters."""
+    _ensure_database_ready(db_path)
+
+    clauses: list[str] = []
+    params: list[str] = []
+    if customer_id is not None:
+        clauses.append("customer_id = ?")
+        params.append(validate_customer_id(customer_id))
+    if isinstance(status, str) and status.strip():
+        clauses.append("LOWER(status) = LOWER(?)")
+        params.append(status.strip())
+    if isinstance(category, str) and category.strip():
+        clauses.append("LOWER(category) = LOWER(?)")
+        params.append(category.strip())
+
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    query = f"SELECT {columns} FROM {table} {where_sql} ORDER BY {order_by}"
+
+    with db_session(db_path) as connection:
+        rows = connection.execute(query, tuple(params)).fetchall()
+
+    return [dict(row) for row in rows]
+
+
+def list_orders(
+    *,
+    customer_id: str | None = None,
+    status: str | None = None,
+    db_path: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """List orders across all customers with optional customer/status filters."""
+    return _query_filtered_rows(
+        table="orders",
+        columns="order_id, customer_id, product, status, updated_at",
+        order_by="order_id ASC",
+        customer_id=customer_id,
+        status=status,
+        db_path=db_path,
+    )
+
+
 def create_ticket(
     customer_issue: str,
     *,
@@ -204,27 +277,12 @@ def list_tickets(
     db_path: str | Path | None = None,
 ) -> list[dict[str, Any]]:
     """List support tickets ordered by creation order with optional filters."""
-    _ensure_database_ready(db_path)
-
-    clauses: list[str] = []
-    params: list[str] = []
-    if customer_id is not None:
-        clauses.append("customer_id = ?")
-        params.append(validate_customer_id(customer_id))
-    if isinstance(status, str) and status.strip():
-        clauses.append("LOWER(status) = LOWER(?)")
-        params.append(status.strip())
-    if isinstance(category, str) and category.strip():
-        clauses.append("LOWER(category) = LOWER(?)")
-        params.append(category.strip())
-
-    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    query = (
-        "SELECT ticket_id, customer_id, order_id, customer_issue, category, status, created_at "
-        f"FROM support_tickets {where_sql} ORDER BY id ASC"
+    return _query_filtered_rows(
+        table="support_tickets",
+        columns="ticket_id, customer_id, order_id, customer_issue, category, status, created_at",
+        order_by="id ASC",
+        customer_id=customer_id,
+        status=status,
+        category=category,
+        db_path=db_path,
     )
-
-    with db_session(db_path) as connection:
-        rows = connection.execute(query, tuple(params)).fetchall()
-
-    return [dict(row) for row in rows]

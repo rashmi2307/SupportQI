@@ -1,4 +1,4 @@
-﻿langchain
+langchain
 langchain-community
 langchain-chroma
 langchain-google-genai
@@ -7,6 +7,6 @@ chromadb
 fastapi
 uvicorn
 streamlit
-sqlalchemy
+httpx
 python-dotenv
 pypdf

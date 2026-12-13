@@ -280,6 +280,28 @@ class TestOrdersEndpoint(unittest.TestCase):
         self.assertEqual(malformed_id.status_code, 400)
         self.assertEqual(conflicting_identity.status_code, 400)
 
+    def test_admin_order_endpoints_return_all_customers_orders(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            application = create_app(db_path=Path(tmp_dir) / "admin_orders_api.db")
+            with TestClient(application) as client:
+                all_orders = client.get("/admin/orders")
+                filtered_orders = client.get("/admin/orders?customer_id=CUST102")
+                any_order = client.get("/admin/orders/ORD1025")
+                missing = client.get("/admin/orders/ORD9999")
+                bad_id = client.get("/admin/orders/1234")
+
+        self.assertEqual(all_orders.status_code, 200)
+        self.assertEqual(len(all_orders.json()), 6)
+        self.assertEqual(
+            [o["order_id"] for o in filtered_orders.json()],
+            ["ORD1027", "ORD1029"],
+        )
+        self.assertEqual(any_order.status_code, 200)
+        self.assertEqual(any_order.json()["customer_id"], "CUST101")
+        self.assertEqual(any_order.json()["product"], "Headphones")
+        self.assertEqual(missing.status_code, 404)
+        self.assertEqual(bad_id.status_code, 400)
+
 
 class TestTicketsEndpoint(unittest.TestCase):
     """Step 4 tests for POST /tickets and GET /tickets/{ticket_id}."""

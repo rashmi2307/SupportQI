@@ -1,9 +1,11 @@
 """Streamlit customer-support portal for SupportQI powered by the FastAPI backend."""
 
+import os
 from pathlib import Path
 import re
 from typing import Any
 
+import httpx
 import streamlit as st
 
 from app.api_client import DEFAULT_BACKEND_URL, SupportQIApiClient, SupportQIApiError
@@ -65,20 +67,163 @@ def index_uploaded_pdfs(uploaded_files: list[object]) -> int:
     return ingest_pdfs()
 
 
-def build_api_client(base_url: str) -> SupportQIApiClient:
-    """Return an injected test client if present, or construct a live client."""
+def _sync_streamlit_secrets() -> None:
+    """Bridge Streamlit Cloud secrets into os.environ for RAG/LangGraph helpers."""
+    try:
+        secrets = st.secrets
+    except Exception:
+        return
+
+    for key in ("GOOGLE_API_KEY", "SUPPORTQI_API_URL"):
+        if key not in os.environ:
+            try:
+                value = secrets.get(key)
+            except Exception:
+                value = None
+            if value:
+                os.environ[key] = str(value)
+
+
+@st.cache_resource(show_spinner=False)
+def _get_inprocess_client(base_url: str) -> SupportQIApiClient:
+    """Create a cached in-process FastAPI client when no external server is running."""
+    from fastapi.testclient import TestClient
+
+    from backend.main import create_app
+
+    application = create_app()
+    test_client = TestClient(application)
+    test_client.__enter__()
+
+    def _inprocess_bridge(request: httpx.Request) -> httpx.Response:
+        target = request.url.raw_path.decode("ascii")
+        resp = test_client.request(
+            request.method,
+            target,
+            headers=dict(request.headers),
+            content=request.content,
+        )
+        return httpx.Response(
+            resp.status_code,
+            headers=resp.headers,
+            content=resp.content,
+        )
+
+    return SupportQIApiClient(
+        base_url,
+        transport=httpx.MockTransport(_inprocess_bridge),
+    )
+
+
+@st.cache_resource(show_spinner="Indexing knowledge-base PDFs...")
+def ensure_knowledge_base_indexed() -> int:
+    """Auto-index data/knowledge_base PDFs if ChromaDB is empty (e.g. fresh cloud deploy)."""
+    if not os.getenv("GOOGLE_API_KEY"):
+        return 0
+    if not any(PDF_DIRECTORY.glob("*.pdf")):
+        return 0
+
+    from rag.ingestion import ingest_pdfs
+    from rag.vector_store import get_vector_store
+
+    vector_store = get_vector_store()
+    if vector_store._collection.count() > 0:
+        return 0
+    return ingest_pdfs()
+
+
+def build_api_client(base_url: str) -> tuple[SupportQIApiClient, bool]:
+    """Return (api_client, is_inprocess), falling back to in-process FastAPI if needed."""
     injected = st.session_state.get("_test_api_client")
     if isinstance(injected, SupportQIApiClient):
-        return injected
-    return SupportQIApiClient(base_url=base_url)
+        return injected, False
+
+    if os.getenv("SUPPORTQI_INPROCESS_API", "").lower() in {"1", "true", "yes"}:
+        return _get_inprocess_client(base_url), True
+
+    probe_client = SupportQIApiClient(base_url=base_url, timeout=1.5)
+    try:
+        probe_client.check_health()
+        return SupportQIApiClient(base_url=base_url), False
+    except SupportQIApiError:
+        return _get_inprocess_client(base_url), True
 
 
 def _init_session_state() -> None:
     st.session_state.setdefault("backend_url", DEFAULT_BACKEND_URL)
     st.session_state.setdefault("customer_id", "CUST100")
+    st.session_state.setdefault("portal_view", "Customer Support Chat")
     st.session_state.setdefault("messages", [])
     st.session_state.setdefault("pending_confirmation", None)
     st.session_state.setdefault("pending_complaint_query", None)
+    st.session_state.setdefault("admin_order_result", None)
+    st.session_state.setdefault("admin_ticket_result", None)
+    st.session_state.setdefault("admin_create_ticket_result", None)
+
+
+def _inject_custom_css() -> None:
+    """Pin the top header bar cleanly using live CSS light-dark theme matching."""
+    st.markdown(
+        """
+        <style>
+        [data-testid="stHeader"] {
+            height: 2.75rem !important;
+            min-height: 2.75rem !important;
+        }
+        [data-testid="stSidebarContent"] {
+            padding-top: 0.75rem;
+        }
+        [data-testid="stSidebar"] [data-testid="stVerticalBlock"] {
+            gap: 0.45rem;
+        }
+        [data-testid="stMainBlockContainer"] {
+            padding-top: 2.9rem !important;
+            padding-bottom: 1.5rem;
+            overflow: visible !important;
+        }
+        [data-testid="stMainBlockContainer"] > .stVerticalBlock {
+            overflow: visible !important;
+        }
+        [data-testid="stMainBlockContainer"] > .stVerticalBlock > div:has(.st-key-sticky_header) {
+            position: sticky !important;
+            top: 2.75rem !important;
+            z-index: 999 !important;
+            isolation: isolate;
+            background-color: Canvas !important;
+            background-color: light-dark(#ffffff, #171614) !important;
+            padding-top: 0.45rem !important;
+            padding-bottom: 0.65rem !important;
+            border-bottom: 1px solid rgba(128, 128, 128, 0.28) !important;
+        }
+        .st-key-sticky_header {
+            background-color: transparent !important;
+        }
+        .st-key-sticky_header h2 {
+            margin: 0;
+            padding: 0;
+            font-size: 1.55rem;
+            line-height: 1.25;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _set_portal_view(view_name: str) -> None:
+    st.session_state.portal_view = view_name
+
+
+def _render_status_banner(result: tuple[str, str] | None) -> None:
+    if not result:
+        return
+    level, message = result
+    if level == "success":
+        st.success(message)
+    elif level == "warning":
+        st.warning(message)
+    else:
+        st.error(message)
 
 
 def _submit_chat_message(
@@ -211,78 +356,83 @@ def _render_assistant_message(content: str, payload: dict[str, Any] | None) -> N
         )
 
 
-def _render_sidebar(client: SupportQIApiClient) -> str | None:
-    """Render sidebar controls and return any clicked quick prompt."""
+def _render_sidebar(
+    client: SupportQIApiClient,
+    *,
+    is_inprocess: bool = False,
+) -> str | None:
+    """Render compact sidebar controls and return any clicked quick prompt."""
     clicked_prompt: str | None = None
 
     with st.sidebar:
-        st.header("SupportQI Controls")
-
-        st.text_input("FastAPI Backend URL", key="backend_url")
+        st.markdown("### SupportQI")
         try:
             health = client.check_health()
+            mode_label = "In-Process" if is_inprocess else "External API"
             st.success(
                 f"Backend: {health.get('status', 'ok').upper()} "
-                f"(DB: {health.get('database', 'connected')})"
+                f"({mode_label} • DB: {health.get('database', 'connected')})"
             )
         except SupportQIApiError:
             st.error("Backend Offline")
             st.caption(
-                "Start API with:\n"
                 "`.venv\\Scripts\\python.exe -m uvicorn backend.main:app --reload`"
             )
 
-        st.divider()
-        st.subheader("Customer Session")
         customer_id = st.selectbox(
-            "Active Customer ID",
+            "Active Customer",
             options=list(DEMO_CUSTOMERS.keys()),
             key="customer_id",
         )
         st.caption(DEMO_CUSTOMERS[customer_id])
 
-        st.divider()
-        st.subheader("Quick Demo Prompts")
-        for label, prompt_text in QUICK_PROMPTS:
-            if st.button(label, width="stretch"):
-                clicked_prompt = prompt_text
+        st.markdown("**Quick Prompts**")
+        for index in range(0, len(QUICK_PROMPTS), 2):
+            col_a, col_b = st.columns(2)
+            label_a, prompt_a = QUICK_PROMPTS[index]
+            if col_a.button(label_a, width="stretch", key=f"quick_{index}"):
+                clicked_prompt = prompt_a
+            if index + 1 < len(QUICK_PROMPTS):
+                label_b, prompt_b = QUICK_PROMPTS[index + 1]
+                if col_b.button(label_b, width="stretch", key=f"quick_{index + 1}"):
+                    clicked_prompt = prompt_b
 
-        if st.button("Clear conversation", width="stretch"):
+        if st.button("Clear Conversation", width="stretch"):
             st.session_state.messages = []
             st.session_state.pending_confirmation = None
             st.session_state.pending_complaint_query = None
 
-        st.divider()
-        with st.expander("Knowledge base PDFs", expanded=False):
+        with st.expander("Knowledge Base & Settings", expanded=False):
+            st.text_input("FastAPI URL", key="backend_url")
             existing_pdfs = sorted(PDF_DIRECTORY.glob("*.pdf"))
             if existing_pdfs:
-                st.write("Available PDFs:")
-                for pdf_path in existing_pdfs:
-                    st.write(f"- `{pdf_path.name}`")
+                st.caption(
+                    "PDFs: " + ", ".join(pdf_path.name for pdf_path in existing_pdfs)
+                )
             else:
                 st.info("No PDFs found in data/knowledge_base.")
 
             if st.button("Index existing PDFs", width="stretch"):
                 try:
-                    with st.spinner("Indexing existing PDFs..."):
+                    with st.spinner("Indexing PDFs..."):
                         count = index_existing_pdfs()
                     st.success(f"Indexed {count} chunks.")
                 except (FileNotFoundError, OSError, RuntimeError, ValueError) as error:
                     st.error(str(error))
 
             uploaded_files = st.file_uploader(
-                "Upload PDF files",
+                "Upload PDFs",
                 type=["pdf"],
                 accept_multiple_files=True,
             )
-            if st.button("Save and index uploaded PDFs", width="stretch"):
+            if st.button("Save & Index PDFs", width="stretch"):
                 if not uploaded_files:
                     st.warning("Select at least one PDF.")
                 else:
                     try:
-                        with st.spinner("Saving and indexing uploaded PDFs..."):
+                        with st.spinner("Saving & indexing PDFs..."):
                             count = index_uploaded_pdfs(uploaded_files)
-                        st.success(f"Indexed {count} chunks from uploaded PDFs.")
+                        st.success(f"Indexed {count} chunks.")
                     except (OSError, RuntimeError, ValueError) as error:
                         st.error(str(error))
 
@@ -323,11 +473,9 @@ def render_chat_tab(
     *,
     customer_id: str,
     quick_prompt: str | None = None,
+    chat_prompt: str | None = None,
 ) -> None:
     """Render the interactive customer-support chat interface."""
-    chat_prompt = st.chat_input(
-        "Ask a policy question, track an order (e.g., ORD1024), or raise a complaint..."
-    )
     active_prompt = quick_prompt or chat_prompt
 
     if active_prompt:
@@ -363,6 +511,49 @@ def render_chat_tab(
         )
 
 
+def _clear_admin_lookups() -> None:
+    """Clear cached admin lookup results and search inputs on Refresh."""
+    st.session_state.admin_order_result = None
+    st.session_state.admin_ticket_result = None
+    st.session_state.admin_create_ticket_result = None
+    st.session_state.admin_order_id = ""
+    st.session_state.admin_ticket_id = ""
+
+
+def _on_admin_order_change(client: SupportQIApiClient) -> None:
+    """Look up any customer's order when Enter is pressed in Order ID."""
+    order_lookup_id = str(st.session_state.get("admin_order_id", "")).strip()
+    if not order_lookup_id:
+        st.session_state.admin_order_result = None
+        return
+    try:
+        order = client.fetch_admin_order(order_lookup_id)
+        st.session_state.admin_order_result = (
+            "success",
+            f"Order **{order['order_id']}** (Customer: `{order['customer_id']}`) — "
+            f"**{order['product']}**: **{order['status']}**",
+        )
+    except (SupportQIApiError, ValueError) as exc:
+        st.session_state.admin_order_result = ("error", str(exc))
+
+
+def _on_admin_ticket_change(client: SupportQIApiClient) -> None:
+    """Look up a ticket when Enter is pressed in Ticket ID."""
+    ticket_lookup_id = str(st.session_state.get("admin_ticket_id", "")).strip()
+    if not ticket_lookup_id:
+        st.session_state.admin_ticket_result = None
+        return
+    try:
+        ticket = client.fetch_ticket(ticket_lookup_id)
+        st.session_state.admin_ticket_result = (
+            "success",
+            f"**{ticket['ticket_id']}** | Status: **{ticket['status']}** | "
+            f"Issue: {ticket['customer_issue']}",
+        )
+    except (SupportQIApiError, ValueError) as exc:
+        st.session_state.admin_ticket_result = ("error", str(exc))
+
+
 def render_admin_tab(
     client: SupportQIApiClient,
     *,
@@ -371,7 +562,11 @@ def render_admin_tab(
     """Render the Admin Dashboard for ticket monitoring and direct lookups."""
     header_col, refresh_col = st.columns([4, 1])
     header_col.subheader("Support Tickets & Operations Dashboard")
-    refresh_col.button("Refresh", width="stretch")
+    refresh_col.button(
+        "Refresh",
+        width="stretch",
+        on_click=_clear_admin_lookups,
+    )
 
     try:
         all_tickets = client.fetch_tickets()
@@ -424,48 +619,41 @@ def render_admin_tab(
 
     with order_col:
         st.subheader("Direct Order Lookup")
-        st.caption(f"Enforces strict ownership for active customer `{customer_id}`.")
-        order_lookup_id = st.text_input(
+        st.caption(
+            "Type an Order ID and press Enter (searches orders across all customers)."
+        )
+        st.text_input(
             "Order ID",
             placeholder="ORD1024",
             key="admin_order_id",
+            on_change=_on_admin_order_change,
+            args=(client,),
         )
-        if st.button("Check Order", width="stretch"):
-            if not order_lookup_id.strip():
-                st.warning("Enter an order ID such as ORD1024.")
-            else:
-                try:
-                    order = client.fetch_order(
-                        order_lookup_id,
-                        customer_id=customer_id,
-                    )
-                    st.success(
-                        f"Order **{order['order_id']}** ({order['product']}): **{order['status']}**"
-                    )
-                except (SupportQIApiError, ValueError) as exc:
-                    st.error(str(exc))
+        _render_status_banner(st.session_state.get("admin_order_result"))
+
+        with st.expander("All Customer Orders", expanded=False):
+            try:
+                all_orders = client.fetch_admin_orders()
+                if all_orders:
+                    st.dataframe(all_orders, width="stretch", hide_index=True)
+                else:
+                    st.info("No orders found.")
+            except SupportQIApiError as exc:
+                st.error(f"Could not load orders: {exc}")
 
     with ticket_col:
         st.subheader("Ticket Lookup & Creation")
-        ticket_lookup_id = st.text_input(
+        st.caption("Type a Ticket ID and press Enter.")
+        st.text_input(
             "Ticket ID",
             placeholder="TKT001",
             key="admin_ticket_id",
+            on_change=_on_admin_ticket_change,
+            args=(client,),
         )
-        if st.button("Lookup Ticket", width="stretch"):
-            if not ticket_lookup_id.strip():
-                st.warning("Enter a ticket ID such as TKT001.")
-            else:
-                try:
-                    ticket = client.fetch_ticket(ticket_lookup_id)
-                    st.success(
-                        f"**{ticket['ticket_id']}** | Status: **{ticket['status']}** | "
-                        f"Issue: {ticket['customer_issue']}"
-                    )
-                except (SupportQIApiError, ValueError) as exc:
-                    st.error(str(exc))
+        _render_status_banner(st.session_state.get("admin_ticket_result"))
 
-        with st.form("admin_create_ticket_form"):
+        with st.form("admin_create_ticket_form", enter_to_submit=True):
             issue_text = st.text_input(
                 "Customer Issue",
                 placeholder="Delayed delivery on laptop",
@@ -484,7 +672,10 @@ def render_admin_tab(
             )
             if submitted:
                 if not issue_text.strip():
-                    st.warning("Describe the customer issue before submitting.")
+                    st.session_state.admin_create_ticket_result = (
+                        "warning",
+                        "Describe the customer issue before submitting.",
+                    )
                 else:
                     try:
                         created = client.create_ticket(
@@ -493,11 +684,45 @@ def render_admin_tab(
                             order_id=linked_order or None,
                             customer_id=customer_id,
                         )
-                        st.success(
-                            f"Created ticket **{created['ticket_id']}** (Status: {created['status']})."
+                        st.session_state.admin_create_ticket_result = (
+                            "success",
+                            f"Created ticket **{created['ticket_id']}** (Status: {created['status']}).",
                         )
                     except SupportQIApiError as exc:
-                        st.error(str(exc))
+                        st.session_state.admin_create_ticket_result = ("error", str(exc))
+        _render_status_banner(st.session_state.get("admin_create_ticket_result"))
+
+
+def _render_top_header() -> str:
+    """Render pinned project heading and view-switch buttons."""
+    active_view = st.session_state.portal_view
+    with st.container(key="sticky_header"):
+        title_col, chat_btn_col, admin_btn_col = st.columns(
+            [3.4, 1.3, 1.15],
+            vertical_alignment="center",
+        )
+        with title_col:
+            st.markdown("## SupportQI — Customer Support")
+            st.caption(
+                "Ask policy questions, track orders, or create and escalate tickets."
+            )
+        chat_btn_col.button(
+            "Customer Support Chat",
+            key="nav_chat_btn",
+            type="primary" if active_view == "Customer Support Chat" else "secondary",
+            width="stretch",
+            on_click=_set_portal_view,
+            args=("Customer Support Chat",),
+        )
+        admin_btn_col.button(
+            "Admin Dashboard",
+            key="nav_admin_btn",
+            type="primary" if active_view == "Admin Dashboard" else "secondary",
+            width="stretch",
+            on_click=_set_portal_view,
+            args=("Admin Dashboard",),
+        )
+    return active_view
 
 
 def main() -> None:
@@ -507,29 +732,33 @@ def main() -> None:
         page_icon="💬",
         layout="wide",
     )
+    _sync_streamlit_secrets()
     _init_session_state()
+    _inject_custom_css()
 
-    client = build_api_client(st.session_state.backend_url)
-    quick_prompt = _render_sidebar(client)
+    if not isinstance(st.session_state.get("_test_api_client"), SupportQIApiClient):
+        try:
+            ensure_knowledge_base_indexed()
+        except Exception as exc:
+            st.sidebar.warning(f"Auto-indexing skipped: {exc}")
 
-    st.title("SupportQI — AI Customer Support Portal")
-    st.caption(
-        "Ask product/policy questions, track your orders, or create and escalate support tickets."
-    )
+    client, is_inprocess = build_api_client(st.session_state.backend_url)
+    quick_prompt = _render_sidebar(client, is_inprocess=is_inprocess)
+    active_view = _render_top_header()
 
-    active_view = st.radio(
-        "Portal View",
-        options=["Customer Support Chat", "Admin Dashboard"],
-        horizontal=True,
-        label_visibility="collapsed",
-        key="portal_view",
-    )
+    if quick_prompt and active_view != "Customer Support Chat":
+        st.session_state.portal_view = "Customer Support Chat"
+        active_view = "Customer Support Chat"
 
     if active_view == "Customer Support Chat":
+        chat_prompt = st.chat_input(
+            "Ask a policy question, track an order (e.g., ORD1024), or raise a complaint..."
+        )
         render_chat_tab(
             client,
             customer_id=st.session_state.customer_id,
             quick_prompt=quick_prompt,
+            chat_prompt=chat_prompt,
         )
     else:
         render_admin_tab(

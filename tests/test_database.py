@@ -11,9 +11,11 @@ from database.models import (
     initialize_database,
 )
 from database.operations import (
+    admin_get_order_details,
     create_ticket,
     get_order_details,
     get_ticket,
+    list_orders,
     list_tickets,
     validate_order_id,
 )
@@ -129,6 +131,18 @@ class TestDatabaseOperations(unittest.TestCase):
             # Missing or blank customer_id must be rejected under strict ownership.
             with self.assertRaises(ValueError):
                 get_order_details("ORD1024", customer_id="   ", db_path=db_path)
+
+            # Admin lookup can inspect orders across all customers.
+            admin_other = admin_get_order_details("ORD1025", db_path=db_path)
+            self.assertIsNotNone(admin_other)
+            assert admin_other is not None
+            self.assertEqual(admin_other["customer_id"], "CUST101")
+            self.assertEqual(admin_other["product"], "Headphones")
+
+            all_orders = list_orders(db_path=db_path)
+            self.assertEqual(len(all_orders), len(SEED_ORDERS))
+            delayed_orders = list_orders(status="delayed", db_path=db_path)
+            self.assertEqual([o["order_id"] for o in delayed_orders], ["ORD1027"])
 
     def test_create_ticket_persists_sequential_ids_and_validates_inputs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

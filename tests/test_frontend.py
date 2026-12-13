@@ -14,6 +14,12 @@ from langchain_core.runnables import RunnableLambda
 from streamlit.testing.v1 import AppTest
 
 from app.api_client import SupportQIApiClient, SupportQIApiError
+from app.streamlit_app import (
+    _get_inprocess_client,
+    _sync_streamlit_secrets,
+    build_api_client,
+    ensure_knowledge_base_indexed,
+)
 from backend.main import create_app
 from tests.test_api import FakeStructuredClassifier
 
@@ -180,6 +186,50 @@ class TestCustomerChatUI(unittest.TestCase):
                     },
                 )
             if request.method == "GET" and path == "/orders/ORD1025":
+                return httpx.Response(404, json={"detail": "Order not found."})
+            if request.method == "GET" and path == "/admin/orders":
+                return httpx.Response(
+                    200,
+                    json=[
+                        {
+                            "order_id": "ORD1024",
+                            "customer_id": "CUST100",
+                            "product": "Laptop",
+                            "status": "Shipped",
+                            "updated_at": "2026-12-13T00:00:00+00:00",
+                        },
+                        {
+                            "order_id": "ORD1025",
+                            "customer_id": "CUST101",
+                            "product": "Headphones",
+                            "status": "Delivered",
+                            "updated_at": "2026-12-13T00:00:00+00:00",
+                        },
+                    ],
+                )
+            if request.method == "GET" and path == "/admin/orders/ORD1024":
+                return httpx.Response(
+                    200,
+                    json={
+                        "order_id": "ORD1024",
+                        "customer_id": "CUST100",
+                        "product": "Laptop",
+                        "status": "Shipped",
+                        "updated_at": "2026-12-13T00:00:00+00:00",
+                    },
+                )
+            if request.method == "GET" and path == "/admin/orders/ORD1025":
+                return httpx.Response(
+                    200,
+                    json={
+                        "order_id": "ORD1025",
+                        "customer_id": "CUST101",
+                        "product": "Headphones",
+                        "status": "Delivered",
+                        "updated_at": "2026-12-13T00:00:00+00:00",
+                    },
+                )
+            if request.method == "GET" and path == "/admin/orders/ORD9999":
                 return httpx.Response(404, json={"detail": "Order not found."})
             if request.method == "GET" and path == "/tickets":
                 return httpx.Response(
@@ -377,7 +427,7 @@ class TestCustomerChatUI(unittest.TestCase):
         at.session_state["_test_api_client"] = self._build_mock_client()
         at.run(timeout=10)
 
-        at.radio("portal_view").set_value("Admin Dashboard").run(timeout=20)
+        next(b for b in at.button if b.label == "Admin Dashboard").click().run(timeout=20)
         self.assertFalse(at.exception)
 
         metric_values = {m.label: m.value for m in at.metric}
@@ -385,21 +435,37 @@ class TestCustomerChatUI(unittest.TestCase):
         self.assertEqual(metric_values["Open Tickets"], "2")
         self.assertEqual(metric_values["Human Escalations"], "1")
         self.assertEqual(metric_values["Resolved Tickets"], "1")
-        self.assertEqual(len(at.dataframe), 1)
+        self.assertEqual(len(at.dataframe), 2)
 
-        # Strict ownership direct order check: ORD1024 succeeds, ORD1025 returns error.
+        # Lookup buttons are removed; pressing Enter (on_change) triggers lookup directly.
+        button_labels = {b.label for b in at.button}
+        self.assertNotIn("Check Order", button_labels)
+        self.assertNotIn("Lookup Ticket", button_labels)
+
+        # Admin lookup succeeds for CUST100's order (ORD1024) AND CUST101's order (ORD1025).
         at.text_input("admin_order_id").set_value("ORD1024").run(timeout=10)
-        next(b for b in at.button if b.label == "Check Order").click().run(timeout=10)
-        self.assertTrue(any("ORD1024" in s.value and "Shipped" in s.value for s in at.success))
+        self.assertTrue(any("ORD1024" in s.value and "CUST100" in s.value for s in at.success))
 
-        at.text_input("admin_order_id").set_value("ORD1025").run(timeout=10)
-        next(b for b in at.button if b.label == "Check Order").click().run(timeout=10)
-        self.assertTrue(any("Order not found." in e.value for e in at.error))
-
-        # Direct ticket lookup check.
+        # Performing a ticket lookup keeps the previous order lookup result visible.
         at.text_input("admin_ticket_id").set_value("TKT001").run(timeout=10)
-        next(b for b in at.button if b.label == "Lookup Ticket").click().run(timeout=10)
+        self.assertTrue(any("ORD1024" in s.value and "Shipped" in s.value for s in at.success))
         self.assertTrue(any("TKT001" in s.value and "Delayed delivery" in s.value for s in at.success))
+
+        # Admin can also look up another customer's order (ORD1025) while ticket lookup stays visible.
+        at.text_input("admin_order_id").set_value("ORD1025").run(timeout=10)
+        self.assertTrue(any("ORD1025" in s.value and "CUST101" in s.value for s in at.success))
+        self.assertTrue(any("TKT001" in s.value and "Delayed delivery" in s.value for s in at.success))
+
+        # Clicking Refresh clears lookup results and inputs.
+        next(b for b in at.button if b.label == "Refresh").click().run(timeout=10)
+        self.assertFalse(any("ORD1025" in s.value for s in at.success))
+        self.assertFalse(any("TKT001" in s.value for s in at.success))
+        self.assertEqual(at.text_input("admin_order_id").value, "")
+        self.assertEqual(at.text_input("admin_ticket_id").value, "")
+
+        # Unknown order ID returns 404 error.
+        at.text_input("admin_order_id").set_value("ORD9999").run(timeout=10)
+        self.assertTrue(any("Order not found." in e.value for e in at.error))
 
     def test_streamlit_portal_end_to_end_with_fastapi_and_sqlite(self) -> None:
         fake_chunks = [
@@ -465,12 +531,56 @@ class TestCustomerChatUI(unittest.TestCase):
                     )
                     self.assertTrue(any("TKT006" in s.value for s in at.success))
 
-                    # Switch to Admin Dashboard and verify total tickets reflects TKT001..TKT006.
-                    at.radio("portal_view").set_value("Admin Dashboard").run(timeout=20)
+                    # Switch to Admin Dashboard via button and verify total tickets reflects TKT001..TKT006.
+                    next(b for b in at.button if b.label == "Admin Dashboard").click().run(timeout=20)
                     self.assertFalse(at.exception)
                     metrics = {m.label: m.value for m in at.metric}
                     self.assertEqual(metrics["Total Tickets"], "6")
                     self.assertEqual(metrics["Open Tickets"], "5")
+
+
+class TestCloudDeploymentHelpers(unittest.TestCase):
+    """Verify Option B in-process FastAPI fallback, secret syncing, and auto-indexing."""
+
+    def test_sync_streamlit_secrets_populates_missing_env_vars(self) -> None:
+        import os
+
+        with patch.dict(os.environ, {}, clear=True):
+            with patch(
+                "app.streamlit_app.st.secrets",
+                {"GOOGLE_API_KEY": "secret-key", "SUPPORTQI_API_URL": "http://127.0.0.1:8000"},
+            ):
+                _sync_streamlit_secrets()
+                self.assertEqual(os.environ.get("GOOGLE_API_KEY"), "secret-key")
+                self.assertEqual(os.environ.get("SUPPORTQI_API_URL"), "http://127.0.0.1:8000")
+
+    def test_build_api_client_falls_back_to_inprocess_fastapi_when_offline(self) -> None:
+        _get_inprocess_client.clear()
+        with patch(
+            "app.api_client.SupportQIApiClient.check_health",
+            side_effect=SupportQIApiError("offline"),
+        ):
+            client, is_inprocess = build_api_client("http://127.0.0.1:8999")
+
+        self.assertTrue(is_inprocess)
+        self.assertEqual(client.check_health(), {"status": "ok", "database": "connected"})
+        order = client.fetch_admin_order("ORD1024")
+        self.assertEqual(order["product"], "Laptop")
+
+    def test_auto_indexing_skips_without_key_and_ingests_when_empty(self) -> None:
+        import os
+
+        ensure_knowledge_base_indexed.clear()
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(ensure_knowledge_base_indexed(), 0)
+
+        ensure_knowledge_base_indexed.clear()
+        fake_store = type("FakeStore", (), {"_collection": type("Col", (), {"count": lambda self: 0})()})()
+        with patch.dict(os.environ, {"GOOGLE_API_KEY": "dummy"}, clear=True):
+            with patch("rag.vector_store.get_vector_store", return_value=fake_store):
+                with patch("rag.ingestion.ingest_pdfs", return_value=12) as mock_ingest:
+                    self.assertEqual(ensure_knowledge_base_indexed(), 12)
+                    mock_ingest.assert_called_once()
 
 
 if __name__ == "__main__":
