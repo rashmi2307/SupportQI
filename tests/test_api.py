@@ -344,5 +344,86 @@ class TestTicketsEndpoint(unittest.TestCase):
         self.assertEqual(missing_ticket.status_code, 404)
 
 
+class TestEndToEndApiWorkflow(unittest.TestCase):
+    """Step 5 end-to-end tests across all FastAPI routes sharing one SQLite DB."""
+
+    def test_full_api_workflow_without_streamlit(self) -> None:
+        fake_chunks = [
+            Document(
+                page_content="Standard shipping takes 3 to 5 business days.",
+                metadata={"source": "shipping_policy.pdf", "page": 0},
+            )
+        ]
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            application = create_app(
+                db_path=Path(tmp_dir) / "e2e_api.db",
+                classifier_model=FakeStructuredClassifier(),
+                rag_chat_model=RunnableLambda(
+                    lambda _prompt: AIMessage(
+                        content="Standard shipping takes 3 to 5 business days."
+                    )
+                ),
+            )
+            with patch("agent.nodes.retrieve_relevant_chunks", return_value=fake_chunks):
+                with TestClient(application) as client:
+                    health = client.get("/health")
+                    rag_chat = client.post(
+                        "/chat",
+                        json={"query": "How long does shipping take?"},
+                    )
+                    order_api = client.get(
+                        "/orders/ORD1024",
+                        headers={"X-Customer-Id": "CUST100"},
+                    )
+                    complaint_step1 = client.post(
+                        "/chat",
+                        json={
+                            "query": "I want to raise a complaint about my delayed order.",
+                            "customer_id": "CUST100",
+                        },
+                    )
+                    complaint_step2 = client.post(
+                        "/chat",
+                        json={
+                            "query": "My delayed order is ORD1024",
+                            "customer_id": "CUST100",
+                        },
+                    )
+                    ticket_lookup = client.get(
+                        "/tickets/TKT003",
+                        headers={"X-Customer-Id": "CUST100"},
+                    )
+                    direct_ticket = client.post(
+                        "/tickets",
+                        json={
+                            "customer_issue": "Follow-up request",
+                            "customer_id": "CUST100",
+                        },
+                    )
+                    direct_ticket_lookup = client.get("/tickets/TKT004")
+
+        self.assertEqual(health.status_code, 200)
+        self.assertEqual(rag_chat.status_code, 200)
+        self.assertEqual(rag_chat.json()["intent"], "knowledge_query")
+        self.assertEqual(
+            rag_chat.json()["sources"], [{"source": "shipping_policy.pdf", "page": 1}]
+        )
+
+        self.assertEqual(order_api.status_code, 200)
+        self.assertEqual(order_api.json()["product"], "Laptop")
+
+        self.assertEqual(complaint_step1.json()["missing_info"], ["order_id"])
+        self.assertEqual(complaint_step2.json()["ticket"]["ticket_id"], "TKT003")
+
+        self.assertEqual(ticket_lookup.status_code, 200)
+        self.assertEqual(ticket_lookup.json()["order_id"], "ORD1024")
+        self.assertEqual(ticket_lookup.json()["status"], "Open")
+
+        self.assertEqual(direct_ticket.status_code, 201)
+        self.assertEqual(direct_ticket.json()["ticket_id"], "TKT004")
+        self.assertEqual(direct_ticket_lookup.status_code, 200)
+        self.assertEqual(direct_ticket_lookup.json()["customer_issue"], "Follow-up request")
+
+
 if __name__ == "__main__":
     unittest.main()
