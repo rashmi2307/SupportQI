@@ -228,5 +228,58 @@ class TestChatEndpoint(unittest.TestCase):
         self.assertEqual(response.status_code, 422)
 
 
+class TestOrdersEndpoint(unittest.TestCase):
+    """Step 3 tests for GET /orders/{order_id}."""
+
+    def test_get_order_succeeds_for_owner_via_query_or_header(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            application = create_app(db_path=Path(tmp_dir) / "orders_api.db")
+            with TestClient(application) as client:
+                via_query = client.get("/orders/ord1024?customer_id=CUST100")
+                via_header = client.get(
+                    "/orders/ORD1025",
+                    headers={"X-Customer-Id": "CUST101"},
+                )
+
+        self.assertEqual(via_query.status_code, 200)
+        self.assertEqual(via_query.json()["order_id"], "ORD1024")
+        self.assertEqual(via_query.json()["product"], "Laptop")
+        self.assertEqual(via_query.json()["status"], "Shipped")
+
+        self.assertEqual(via_header.status_code, 200)
+        self.assertEqual(via_header.json()["order_id"], "ORD1025")
+        self.assertEqual(via_header.json()["product"], "Headphones")
+        self.assertEqual(via_header.json()["status"], "Delivered")
+
+    def test_get_order_denies_other_customer_missing_identity_and_bad_id(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            application = create_app(db_path=Path(tmp_dir) / "orders_guard.db")
+            with TestClient(application) as client:
+                cross_customer = client.get(
+                    "/orders/ORD1025",
+                    headers={"X-Customer-Id": "CUST100"},
+                )
+                unknown_order = client.get(
+                    "/orders/ORD9999",
+                    headers={"X-Customer-Id": "CUST100"},
+                )
+                missing_identity = client.get("/orders/ORD1024")
+                malformed_id = client.get(
+                    "/orders/1234",
+                    headers={"X-Customer-Id": "CUST100"},
+                )
+                conflicting_identity = client.get(
+                    "/orders/ORD1024?customer_id=CUST101",
+                    headers={"X-Customer-Id": "CUST100"},
+                )
+
+        self.assertEqual(cross_customer.status_code, 404)
+        self.assertEqual(unknown_order.status_code, 404)
+        self.assertEqual(cross_customer.json(), unknown_order.json())
+        self.assertEqual(missing_identity.status_code, 401)
+        self.assertEqual(malformed_id.status_code, 400)
+        self.assertEqual(conflicting_identity.status_code, 400)
+
+
 if __name__ == "__main__":
     unittest.main()
