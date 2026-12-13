@@ -157,8 +157,81 @@ class TestCustomerChatUI(unittest.TestCase):
     @staticmethod
     def _build_mock_client() -> SupportQIApiClient:
         def _handler(request: httpx.Request) -> httpx.Response:
-            if request.method == "GET" and request.url.path == "/health":
+            path = request.url.path
+            if request.method == "GET" and path == "/health":
                 return httpx.Response(200, json={"status": "ok", "database": "connected"})
+            if request.method == "GET" and path == "/orders/ORD1024":
+                return httpx.Response(
+                    200,
+                    json={
+                        "order_id": "ORD1024",
+                        "customer_id": "CUST100",
+                        "product": "Laptop",
+                        "status": "Shipped",
+                        "updated_at": "2026-12-13T00:00:00+00:00",
+                    },
+                )
+            if request.method == "GET" and path == "/orders/ORD1025":
+                return httpx.Response(404, json={"detail": "Order not found."})
+            if request.method == "GET" and path == "/tickets":
+                return httpx.Response(
+                    200,
+                    json=[
+                        {
+                            "ticket_id": "TKT001",
+                            "customer_id": "CUST100",
+                            "order_id": "ORD1024",
+                            "customer_issue": "Delayed delivery",
+                            "category": "complaint",
+                            "status": "Open",
+                            "created_at": "2026-12-13T00:00:00+00:00",
+                        },
+                        {
+                            "ticket_id": "TKT003",
+                            "customer_id": "CUST102",
+                            "order_id": "ORD1027",
+                            "customer_issue": "Supervisor review",
+                            "category": "human_escalation",
+                            "status": "Open",
+                            "created_at": "2026-12-13T00:00:00+00:00",
+                        },
+                        {
+                            "ticket_id": "TKT004",
+                            "customer_id": "CUST101",
+                            "order_id": "ORD1025",
+                            "customer_issue": "Ear cushion replaced",
+                            "category": "complaint",
+                            "status": "Resolved",
+                            "created_at": "2026-12-13T00:00:00+00:00",
+                        },
+                    ],
+                )
+            if request.method == "GET" and path == "/tickets/TKT001":
+                return httpx.Response(
+                    200,
+                    json={
+                        "ticket_id": "TKT001",
+                        "customer_id": "CUST100",
+                        "order_id": "ORD1024",
+                        "customer_issue": "Delayed delivery",
+                        "category": "complaint",
+                        "status": "Open",
+                        "created_at": "2026-12-13T00:00:00+00:00",
+                    },
+                )
+            if request.method == "POST" and path == "/tickets":
+                return httpx.Response(
+                    201,
+                    json={
+                        "ticket_id": "TKT005",
+                        "customer_id": "CUST100",
+                        "order_id": "ORD1024",
+                        "customer_issue": "New admin ticket",
+                        "category": "complaint",
+                        "status": "Open",
+                        "created_at": "2026-12-13T00:00:00+00:00",
+                    },
+                )
 
             if request.method == "POST" and request.url.path == "/chat":
                 body = json.loads(request.content.decode("utf-8"))
@@ -289,6 +362,36 @@ class TestCustomerChatUI(unittest.TestCase):
         at.chat_input[0].set_value("Connect me to a human").run()
         self.assertTrue(any("TKT005" in s.value for s in at.success))
         self.assertTrue(any("Escalated" in w.value for w in at.warning))
+
+    def test_admin_dashboard_renders_metrics_tickets_and_direct_lookups(self) -> None:
+        app_path = Path(__file__).resolve().parents[1] / "app" / "streamlit_app.py"
+        at = AppTest.from_file(str(app_path))
+        at.session_state["_test_api_client"] = self._build_mock_client()
+        at.run(timeout=10)
+
+        at.radio("portal_view").set_value("Admin Dashboard").run(timeout=20)
+        self.assertFalse(at.exception)
+
+        metric_values = {m.label: m.value for m in at.metric}
+        self.assertEqual(metric_values["Total Tickets"], "3")
+        self.assertEqual(metric_values["Open Tickets"], "2")
+        self.assertEqual(metric_values["Human Escalations"], "1")
+        self.assertEqual(metric_values["Resolved Tickets"], "1")
+        self.assertEqual(len(at.dataframe), 1)
+
+        # Strict ownership direct order check: ORD1024 succeeds, ORD1025 returns error.
+        at.text_input("admin_order_id").set_value("ORD1024").run(timeout=10)
+        next(b for b in at.button if b.label == "Check Order").click().run(timeout=10)
+        self.assertTrue(any("ORD1024" in s.value and "Shipped" in s.value for s in at.success))
+
+        at.text_input("admin_order_id").set_value("ORD1025").run(timeout=10)
+        next(b for b in at.button if b.label == "Check Order").click().run(timeout=10)
+        self.assertTrue(any("Order not found." in e.value for e in at.error))
+
+        # Direct ticket lookup check.
+        at.text_input("admin_ticket_id").set_value("TKT001").run(timeout=10)
+        next(b for b in at.button if b.label == "Lookup Ticket").click().run(timeout=10)
+        self.assertTrue(any("TKT001" in s.value and "Delayed delivery" in s.value for s in at.success))
 
 
 if __name__ == "__main__":

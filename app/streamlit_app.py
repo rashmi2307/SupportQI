@@ -244,10 +244,10 @@ def _render_sidebar(client: SupportQIApiClient) -> str | None:
         st.divider()
         st.subheader("Quick Demo Prompts")
         for label, prompt_text in QUICK_PROMPTS:
-            if st.button(label, use_container_width=True):
+            if st.button(label, width="stretch"):
                 clicked_prompt = prompt_text
 
-        if st.button("Clear conversation", use_container_width=True):
+        if st.button("Clear conversation", width="stretch"):
             st.session_state.messages = []
             st.session_state.pending_confirmation = None
             st.session_state.pending_complaint_query = None
@@ -262,7 +262,7 @@ def _render_sidebar(client: SupportQIApiClient) -> str | None:
             else:
                 st.info("No PDFs found in data/knowledge_base.")
 
-            if st.button("Index existing PDFs", use_container_width=True):
+            if st.button("Index existing PDFs", width="stretch"):
                 try:
                     with st.spinner("Indexing existing PDFs..."):
                         count = index_existing_pdfs()
@@ -275,7 +275,7 @@ def _render_sidebar(client: SupportQIApiClient) -> str | None:
                 type=["pdf"],
                 accept_multiple_files=True,
             )
-            if st.button("Save and index uploaded PDFs", use_container_width=True):
+            if st.button("Save and index uploaded PDFs", width="stretch"):
                 if not uploaded_files:
                     st.warning("Select at least one PDF.")
                 else:
@@ -307,7 +307,7 @@ def render_chat_tab(
             "Confirmation required before logging this consequential request."
         )
         confirm_col, cancel_col = st.columns(2)
-        if confirm_col.button("Confirm Request", type="primary", use_container_width=True):
+        if confirm_col.button("Confirm Request", type="primary", width="stretch"):
             _submit_chat_message(
                 client,
                 pending_confirmation["query"],
@@ -315,7 +315,7 @@ def render_chat_tab(
                 confirmed=True,
                 explicit_order_id=pending_confirmation.get("order_id"),
             )
-        elif cancel_col.button("Cancel Request", use_container_width=True):
+        elif cancel_col.button("Cancel Request", width="stretch"):
             st.session_state.pending_confirmation = None
             st.session_state.messages.append(
                 {
@@ -342,6 +342,143 @@ def render_chat_tab(
                 st.markdown(message["content"])
 
 
+def render_admin_tab(
+    client: SupportQIApiClient,
+    *,
+    customer_id: str,
+) -> None:
+    """Render the Admin Dashboard for ticket monitoring and direct lookups."""
+    header_col, refresh_col = st.columns([4, 1])
+    header_col.subheader("Support Tickets & Operations Dashboard")
+    refresh_col.button("Refresh", width="stretch")
+
+    try:
+        all_tickets = client.fetch_tickets()
+    except SupportQIApiError as exc:
+        st.error(f"Could not load tickets: {exc}")
+        all_tickets = []
+
+    open_count = sum(1 for t in all_tickets if str(t.get("status", "")).lower() == "open")
+    escalated_count = sum(
+        1 for t in all_tickets if t.get("category") == "human_escalation"
+    )
+    resolved_count = sum(
+        1 for t in all_tickets if str(t.get("status", "")).lower() == "resolved"
+    )
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Total Tickets", len(all_tickets))
+    m2.metric("Open Tickets", open_count)
+    m3.metric("Human Escalations", escalated_count)
+    m4.metric("Resolved Tickets", resolved_count)
+
+    st.divider()
+    f1, f2, f3 = st.columns(3)
+    status_filter = f1.selectbox("Status", ["All", "Open", "Resolved"])
+    category_filter = f2.selectbox(
+        "Category", ["All", "complaint", "human_escalation"]
+    )
+    scope_filter = f3.selectbox(
+        "Customer Scope",
+        ["All Customers (Admin)", f"Only {customer_id}"],
+    )
+
+    try:
+        filtered_tickets = client.fetch_tickets(
+            customer_id=customer_id if scope_filter != "All Customers (Admin)" else None,
+            status=None if status_filter == "All" else status_filter,
+            category=None if category_filter == "All" else category_filter,
+        )
+    except SupportQIApiError as exc:
+        st.error(f"Could not filter tickets: {exc}")
+        filtered_tickets = []
+
+    if filtered_tickets:
+        st.dataframe(filtered_tickets, width="stretch", hide_index=True)
+    else:
+        st.info("No support tickets match the selected filters.")
+
+    st.divider()
+    order_col, ticket_col = st.columns(2)
+
+    with order_col:
+        st.subheader("Direct Order Lookup")
+        st.caption(f"Enforces strict ownership for active customer `{customer_id}`.")
+        order_lookup_id = st.text_input(
+            "Order ID",
+            placeholder="ORD1024",
+            key="admin_order_id",
+        )
+        if st.button("Check Order", width="stretch"):
+            if not order_lookup_id.strip():
+                st.warning("Enter an order ID such as ORD1024.")
+            else:
+                try:
+                    order = client.fetch_order(
+                        order_lookup_id,
+                        customer_id=customer_id,
+                    )
+                    st.success(
+                        f"Order **{order['order_id']}** ({order['product']}): **{order['status']}**"
+                    )
+                except (SupportQIApiError, ValueError) as exc:
+                    st.error(str(exc))
+
+    with ticket_col:
+        st.subheader("Ticket Lookup & Creation")
+        ticket_lookup_id = st.text_input(
+            "Ticket ID",
+            placeholder="TKT001",
+            key="admin_ticket_id",
+        )
+        if st.button("Lookup Ticket", width="stretch"):
+            if not ticket_lookup_id.strip():
+                st.warning("Enter a ticket ID such as TKT001.")
+            else:
+                try:
+                    ticket = client.fetch_ticket(ticket_lookup_id)
+                    st.success(
+                        f"**{ticket['ticket_id']}** | Status: **{ticket['status']}** | "
+                        f"Issue: {ticket['customer_issue']}"
+                    )
+                except (SupportQIApiError, ValueError) as exc:
+                    st.error(str(exc))
+
+        with st.form("admin_create_ticket_form"):
+            issue_text = st.text_input(
+                "Customer Issue",
+                placeholder="Delayed delivery on laptop",
+            )
+            ticket_category = st.selectbox(
+                "Ticket Category",
+                ["complaint", "human_escalation"],
+            )
+            linked_order = st.text_input(
+                "Related Order ID (optional)",
+                placeholder="ORD1024",
+            )
+            submitted = st.form_submit_button(
+                "Create Support Ticket",
+                width="stretch",
+            )
+            if submitted:
+                if not issue_text.strip():
+                    st.warning("Describe the customer issue before submitting.")
+                else:
+                    try:
+                        created = client.create_ticket(
+                            issue_text,
+                            category=ticket_category,
+                            order_id=linked_order or None,
+                            customer_id=customer_id,
+                        )
+                        st.success(
+                            f"Created ticket **{created['ticket_id']}** (Status: {created['status']})."
+                        )
+                    except SupportQIApiError as exc:
+                        st.error(str(exc))
+
+
 def main() -> None:
     """Run the SupportQI Streamlit portal."""
     st.set_page_config(
@@ -359,11 +496,25 @@ def main() -> None:
         "Ask product/policy questions, track your orders, or create and escalate support tickets."
     )
 
-    render_chat_tab(
-        client,
-        customer_id=st.session_state.customer_id,
-        quick_prompt=quick_prompt,
+    active_view = st.radio(
+        "Portal View",
+        options=["Customer Support Chat", "Admin Dashboard"],
+        horizontal=True,
+        label_visibility="collapsed",
+        key="portal_view",
     )
+
+    if active_view == "Customer Support Chat":
+        render_chat_tab(
+            client,
+            customer_id=st.session_state.customer_id,
+            quick_prompt=quick_prompt,
+        )
+    else:
+        render_admin_tab(
+            client,
+            customer_id=st.session_state.customer_id,
+        )
 
 
 if __name__ == "__main__":
