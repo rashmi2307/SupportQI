@@ -1,0 +1,140 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="620" viewBox="0 0 1100 620" role="img" aria-label="SupportQI System and LangGraph Architecture Diagram">
+  <defs>
+    <style>
+      .title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 21px; font-weight: 700; fill: #f8fafc; }
+      .subtitle { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 13px; fill: #94a3b8; }
+      .section-tag { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 11px; font-weight: 700; letter-spacing: 1.4px; fill: #a78bfa; }
+      .node-title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 14px; font-weight: 700; fill: #f8fafc; }
+      .node-sub { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 11.5px; fill: #cbd5e1; }
+      .node-meta { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 11px; fill: #94a3b8; }
+      .edge-label { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 11px; font-weight: 600; fill: #94a3b8; }
+      .pill-text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 10.5px; font-weight: 700; fill: #0f172a; }
+    </style>
+
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8" />
+    </marker>
+    <marker id="arrow-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#a78bfa" />
+    </marker>
+    <marker id="arrow-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b" />
+    </marker>
+  </defs>
+
+  <!-- Outer Card -->
+  <rect x="0" y="0" width="1100" height="620" rx="18" fill="#0f172a" />
+  <rect x="1" y="1" width="1098" height="618" rx="17" fill="none" stroke="#1e293b" stroke-width="2" />
+
+  <!-- Header -->
+  <text x="550" y="42" text-anchor="middle" class="title">SupportQI — System &amp; LangGraph Agent Architecture</text>
+  <text x="550" y="65" text-anchor="middle" class="subtitle">Decoupled FastAPI + Streamlit Portal with Structured Routing, Grounded RAG &amp; Deterministic Guardrails</text>
+
+  <!-- TOP LAYER: Client -> UI -> API -> DB -->
+  <!-- User -->
+  <rect x="45" y="102" width="155" height="84" rx="12" fill="#1e293b" stroke="#64748b" stroke-width="1.8" />
+  <text x="122.5" y="135" text-anchor="middle" class="node-title">Customer / Admin</text>
+  <text x="122.5" y="156" text-anchor="middle" class="node-sub">Support Chat &amp;</text>
+  <text x="122.5" y="172" text-anchor="middle" class="node-meta">Admin Portal</text>
+
+  <!-- Streamlit -->
+  <rect x="245" y="102" width="210" height="84" rx="12" fill="#1e293b" stroke="#ff4b4b" stroke-width="2" />
+  <text x="350" y="132" text-anchor="middle" class="node-title">Streamlit Frontend</text>
+  <text x="350" y="153" text-anchor="middle" class="node-sub">Chat UI • Citations • Admin</text>
+  <text x="350" y="170" text-anchor="middle" class="node-meta">httpx Client + X-Customer-Id</text>
+
+  <!-- FastAPI -->
+  <rect x="515" y="102" width="245" height="84" rx="12" fill="#1e293b" stroke="#14b8a6" stroke-width="2" />
+  <text x="637.5" y="132" text-anchor="middle" class="node-title">FastAPI REST Backend</text>
+  <text x="637.5" y="153" text-anchor="middle" class="node-sub">/chat • /orders • /tickets • /health</text>
+  <text x="637.5" y="170" text-anchor="middle" class="node-meta">Pydantic Contracts &amp; Ownership</text>
+
+  <!-- SQLite DB -->
+  <rect x="830" y="102" width="220" height="84" rx="12" fill="#1e293b" stroke="#38bdf8" stroke-width="2" />
+  <text x="940" y="132" text-anchor="middle" class="node-title">SQLite Database</text>
+  <text x="940" y="153" text-anchor="middle" class="node-sub">orders &amp; support_tickets</text>
+  <text x="940" y="170" text-anchor="middle" class="node-meta">Strict Ownership • TKT### IDs</text>
+
+  <!-- Top Layer Arrows -->
+  <line x1="200" y1="144" x2="242" y2="144" stroke="#94a3b8" stroke-width="2" marker-end="url(#arrow-slate)" />
+  <line x1="455" y1="144" x2="512" y2="144" stroke="#94a3b8" stroke-width="2" marker-end="url(#arrow-slate)" />
+  <text x="485" y="134" text-anchor="middle" class="edge-label">HTTP</text>
+  <line x1="760" y1="144" x2="827" y2="144" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-cyan)" />
+  <text x="794" y="134" text-anchor="middle" class="edge-label">SQL</text>
+
+  <!-- LANGGRAPH CONTAINER -->
+  <rect x="45" y="226" width="1005" height="364" rx="14" fill="#111c33" stroke="#334155" stroke-width="1.8" stroke-dasharray="6 4" />
+  <text x="66" y="251" class="section-tag">LANGGRAPH STATEGRAPH ORCHESTRATION</text>
+
+  <!-- FastAPI -> Classifier Connector -->
+  <path d="M 637.5 186 L 637.5 210 L 550 210 L 550 264" fill="none" stroke="#a78bfa" stroke-width="2.2" marker-end="url(#arrow-purple)" />
+  <text x="688" y="206" text-anchor="middle" class="edge-label">POST /chat</text>
+
+  <!-- Query Classifier Node -->
+  <rect x="380" y="268" width="340" height="74" rx="12" fill="#1e293b" stroke="#a78bfa" stroke-width="2" />
+  <text x="550" y="295" text-anchor="middle" class="node-title">Query Classification Node</text>
+  <text x="550" y="315" text-anchor="middle" class="node-sub">Gemini 2.5 Flash • Structured Output</text>
+  <text x="550" y="332" text-anchor="middle" class="node-meta">Extracts intent, order_id &amp; requested action</text>
+
+  <!-- Conditional Routing Bus -->
+  <line x1="550" y1="342" x2="550" y2="370" stroke="#a78bfa" stroke-width="2" />
+  <line x1="175" y1="370" x2="925" y2="370" stroke="#a78bfa" stroke-width="2" />
+  <text x="330" y="363" text-anchor="middle" class="edge-label">Conditional Intent Routing</text>
+
+  <line x1="175" y1="370" x2="175" y2="395" stroke="#a78bfa" stroke-width="2" marker-end="url(#arrow-purple)" />
+  <line x1="425" y1="370" x2="425" y2="395" stroke="#a78bfa" stroke-width="2" marker-end="url(#arrow-purple)" />
+  <line x1="675" y1="370" x2="675" y2="395" stroke="#a78bfa" stroke-width="2" marker-end="url(#arrow-purple)" />
+  <line x1="925" y1="370" x2="925" y2="395" stroke="#a78bfa" stroke-width="2" marker-end="url(#arrow-purple)" />
+
+  <!-- 4 Workflow Nodes (y=398..500, w=220) -->
+  <!-- 1. RAG Retrieval -->
+  <rect x="65" y="398" width="220" height="100" rx="12" fill="#1e293b" stroke="#f59e0b" stroke-width="2" />
+  <rect x="112" y="407" width="126" height="19" rx="9.5" fill="#f59e0b" />
+  <text x="175" y="420" text-anchor="middle" class="pill-text">knowledge_query</text>
+  <text x="175" y="445" text-anchor="middle" class="node-title">RAG Retrieval Node</text>
+  <text x="175" y="465" text-anchor="middle" class="node-sub">PDF Search &amp; Page Citations</text>
+  <text x="175" y="483" text-anchor="middle" class="node-meta">Safe fallback if no match</text>
+
+  <!-- 2. Order Lookup -->
+  <rect x="315" y="398" width="220" height="100" rx="12" fill="#1e293b" stroke="#38bdf8" stroke-width="2" />
+  <rect x="369" y="407" width="112" height="19" rx="9.5" fill="#38bdf8" />
+  <text x="425" y="420" text-anchor="middle" class="pill-text">order_tracking</text>
+  <text x="425" y="445" text-anchor="middle" class="node-title">Order Lookup Node</text>
+  <text x="425" y="465" text-anchor="middle" class="node-sub">Order ID Format Validation</text>
+  <text x="425" y="483" text-anchor="middle" class="node-meta">Strict Customer Ownership</text>
+
+  <!-- 3. Complaint & Guardrails -->
+  <rect x="565" y="398" width="220" height="100" rx="12" fill="#1e293b" stroke="#fb7185" stroke-width="2" />
+  <rect x="625" y="407" width="100" height="19" rx="9.5" fill="#fb7185" />
+  <text x="675" y="420" text-anchor="middle" class="pill-text">complaint</text>
+  <text x="675" y="445" text-anchor="middle" class="node-title">Complaint &amp; Gates</text>
+  <text x="675" y="465" text-anchor="middle" class="node-sub">Missing-Info Follow-Up</text>
+  <text x="675" y="483" text-anchor="middle" class="node-meta">Confirm Gate • No Auto-Refund</text>
+
+  <!-- 4. Human Escalation -->
+  <rect x="815" y="398" width="220" height="100" rx="12" fill="#1e293b" stroke="#c084fc" stroke-width="2" />
+  <rect x="860" y="407" width="130" height="19" rx="9.5" fill="#c084fc" />
+  <text x="925" y="420" text-anchor="middle" class="pill-text">human_escalation</text>
+  <text x="925" y="445" text-anchor="middle" class="node-title">Human Escalation</text>
+  <text x="925" y="465" text-anchor="middle" class="node-sub">High-Priority Ticket Log</text>
+  <text x="925" y="483" text-anchor="middle" class="node-meta">Flags Escalation Status</text>
+
+  <!-- Bottom Tool & Vector Store Layer -->
+  <line x1="175" y1="498" x2="175" y2="522" stroke="#f59e0b" stroke-width="2" marker-end="url(#arrow-amber)" />
+  <rect x="65" y="525" width="220" height="46" rx="10" fill="#0f172a" stroke="#f59e0b" stroke-width="1.6" />
+  <text x="175" y="545" text-anchor="middle" class="node-title">ChromaDB Vector Store</text>
+  <text x="175" y="561" text-anchor="middle" class="node-meta">Gemini Embeddings • Knowledge PDFs</text>
+
+  <line x1="425" y1="498" x2="425" y2="522" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-cyan)" />
+  <line x1="675" y1="498" x2="675" y2="522" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-cyan)" />
+  <line x1="925" y1="498" x2="925" y2="522" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-cyan)" />
+  <rect x="315" y="525" width="720" height="46" rx="10" fill="#0f172a" stroke="#38bdf8" stroke-width="1.6" />
+  <text x="675" y="545" text-anchor="middle" class="node-title">Controlled Action Tools &amp; Persistence Layer</text>
+  <text x="675" y="561" text-anchor="middle" class="node-meta">Parameterized SQLite Queries • Ownership Verification • Sequential Ticket Creation</text>
+
+  <!-- Clean Return Bus from Tools to Top-Right SQLite DB -->
+  <path d="M 1035 548 L 1072 548 L 1072 144 L 1053 144" fill="none" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-cyan)" />
+</svg>
