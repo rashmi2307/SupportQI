@@ -1,12 +1,28 @@
 """Focused unit tests for the LangGraph support agent."""
 
 import unittest
+from unittest.mock import patch
 
+from langchain_core.documents import Document
+from langchain_core.messages import AIMessage
 from langchain_core.runnables import RunnableLambda
 from pydantic import ValidationError
 
-from agent.nodes import classify_query_node, make_classify_query_node
+from agent.nodes import (
+    classify_query_node,
+    complaint_node,
+    human_escalation_node,
+    make_classify_query_node,
+    make_complaint_node,
+    make_human_escalation_node,
+    make_order_lookup_node,
+    make_rag_node,
+    order_lookup_node,
+    rag_node,
+)
 from agent.state import AgentState, QueryClassification, VALID_INTENTS
+from agent.tools import create_support_ticket, lookup_order
+from rag.retriever import NO_RELEVANT_ANSWER
 
 
 class FakeStructuredChatModel:
@@ -145,6 +161,109 @@ class TestClassifyQueryNode(unittest.TestCase):
         bad_type_model = RunnableLambda(lambda _prompt: "not structured")
         with self.assertRaises(TypeError):
             classify_query_node({"query": "Where is my order?"}, chat_model=bad_type_model)
+
+
+class TestAgentToolsAndNodes(unittest.TestCase):
+    """Step 3 tests for tools and domain action nodes."""
+
+    def test_lookup_order_normalizes_id_and_handles_missing(self) -> None:
+        order = lookup_order("  ord1024  ")
+        self.assertIsNotNone(order)
+        assert order is not None
+        self.assertEqual(order["order_id"], "ORD1024")
+        self.assertEqual(order["status"], "In Transit")
+
+        self.assertIsNone(lookup_order("ORD9999"))
+        with self.assertRaises(ValueError):
+            lookup_order("   ")
+
+    def test_create_support_ticket_sets_defaults_and_records_ticket(self) -> None:
+        tickets: list[dict] = []
+        complaint = create_support_ticket(
+            "Screen arrived cracked",
+            "complaint",
+            order_id=" ord1024 ",
+            ticket_store=tickets,
+        )
+        escalation = create_support_ticket(
+            "Connect me to a supervisor",
+            "human_escalation",
+            ticket_store=tickets,
+        )
+
+        self.assertEqual(len(tickets), 2)
+        self.assertTrue(complaint["ticket_id"].startswith("TKT-"))
+        self.assertEqual(complaint["priority"], "medium")
+        self.assertEqual(complaint["order_id"], "ORD1024")
+        self.assertEqual(complaint["status"], "open")
+
+        self.assertEqual(escalation["priority"], "high")
+        self.assertIsNone(escalation["order_id"])
+
+    def test_rag_node_returns_grounded_answer_and_sources(self) -> None:
+        fake_chunks = [
+            Document(
+                page_content="Items can be returned within 30 days of delivery.",
+                metadata={"source": "return_policy.pdf", "page": 0},
+            )
+        ]
+        fake_chat = RunnableLambda(
+            lambda _prompt: AIMessage(content="You can return items within 30 days.")
+        )
+
+        with patch("agent.nodes.retrieve_relevant_chunks", return_value=fake_chunks) as mock_retrieve:
+            node = make_rag_node(chat_model=fake_chat)
+            result = node({"query": "What is the return window?"})
+
+        mock_retrieve.assert_called_once()
+        self.assertEqual(result["answer"], "You can return items within 30 days.")
+        self.assertEqual(result["sources"], [{"source": "return_policy.pdf", "page": 1}])
+
+    def test_rag_node_falls_back_when_no_relevant_chunks_found(self) -> None:
+        fake_chat = RunnableLambda(
+            lambda _prompt: AIMessage(content="Should not be called")
+        )
+        with patch("agent.nodes.retrieve_relevant_chunks", return_value=[]):
+            result = rag_node({"query": "Who won the World Cup?"}, chat_model=fake_chat)
+
+        self.assertEqual(result["answer"], NO_RELEVANT_ANSWER)
+        self.assertEqual(result["sources"], [])
+
+    def test_order_lookup_node_handles_found_unknown_and_missing_id(self) -> None:
+        node = make_order_lookup_node()
+
+        found = node({"query": "Where is my order ORD1024?", "order_id": "ORD1024"})
+        self.assertIsNotNone(found["order_details"])
+        self.assertIn("ORD1024", found["answer"])
+        self.assertIn("In Transit", found["answer"])
+
+        unknown = node({"query": "Where is ORD9999?", "order_id": "ORD9999"})
+        self.assertIsNone(unknown["order_details"])
+        self.assertIn("ORD9999", unknown["answer"])
+
+        missing = order_lookup_node({"query": "Where is my order?", "order_id": None})
+        self.assertIsNone(missing["order_details"])
+        self.assertIn("order ID", missing["answer"])
+
+    def test_complaint_and_escalation_nodes_create_distinct_outcomes(self) -> None:
+        tickets: list[dict] = []
+        complaint_fn = make_complaint_node(ticket_store=tickets)
+        escalation_fn = make_human_escalation_node(ticket_store=tickets)
+
+        complaint_state = complaint_fn(
+            {"query": "My package was damaged", "order_id": "ORD1024"}
+        )
+        self.assertFalse(complaint_state["escalated"])
+        self.assertEqual(complaint_state["ticket"]["category"], "complaint")
+        self.assertEqual(complaint_state["ticket"]["priority"], "medium")
+        self.assertIn(complaint_state["ticket"]["ticket_id"], complaint_state["answer"])
+
+        escalation_state = escalation_fn({"query": "Let me speak to a human manager"})
+        self.assertTrue(escalation_state["escalated"])
+        self.assertEqual(escalation_state["ticket"]["category"], "human_escalation")
+        self.assertEqual(escalation_state["ticket"]["priority"], "high")
+        self.assertIn(escalation_state["ticket"]["ticket_id"], escalation_state["answer"])
+        self.assertEqual(len(tickets), 2)
 
 
 if __name__ == "__main__":
