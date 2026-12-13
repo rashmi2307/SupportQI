@@ -2,12 +2,20 @@
 
 import json
 from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 
+from fastapi.testclient import TestClient
 import httpx
+from langchain_core.documents import Document
+from langchain_core.messages import AIMessage
+from langchain_core.runnables import RunnableLambda
 from streamlit.testing.v1 import AppTest
 
 from app.api_client import SupportQIApiClient, SupportQIApiError
+from backend.main import create_app
+from tests.test_api import FakeStructuredClassifier
 
 
 class TestSupportQIApiClient(unittest.TestCase):
@@ -392,6 +400,77 @@ class TestCustomerChatUI(unittest.TestCase):
         at.text_input("admin_ticket_id").set_value("TKT001").run(timeout=10)
         next(b for b in at.button if b.label == "Lookup Ticket").click().run(timeout=10)
         self.assertTrue(any("TKT001" in s.value and "Delayed delivery" in s.value for s in at.success))
+
+    def test_streamlit_portal_end_to_end_with_fastapi_and_sqlite(self) -> None:
+        fake_chunks = [
+            Document(
+                page_content="Returns are accepted within 30 days.",
+                metadata={"source": "return_policy.pdf", "page": 0},
+            )
+        ]
+        app_path = Path(__file__).resolve().parents[1] / "app" / "streamlit_app.py"
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            backend_app = create_app(
+                db_path=Path(tmp_dir) / "full_e2e.db",
+                classifier_model=FakeStructuredClassifier(),
+                rag_chat_model=RunnableLambda(
+                    lambda _prompt: AIMessage(
+                        content="Returns are accepted within 30 days."
+                    )
+                ),
+            )
+            with patch("agent.nodes.retrieve_relevant_chunks", return_value=fake_chunks):
+                with TestClient(backend_app) as fastapi_client:
+                    def _bridge(request: httpx.Request) -> httpx.Response:
+                        resp = fastapi_client.request(
+                            request.method,
+                            request.url.raw_path.decode("ascii"),
+                            headers=dict(request.headers),
+                            content=request.content,
+                        )
+                        return httpx.Response(
+                            resp.status_code,
+                            headers=resp.headers,
+                            content=resp.content,
+                        )
+
+                    bridged_client = SupportQIApiClient(
+                        "http://testserver",
+                        transport=httpx.MockTransport(_bridge),
+                    )
+                    at = AppTest.from_file(str(app_path))
+                    at.session_state["_test_api_client"] = bridged_client
+                    at.run(timeout=15)
+
+                    # Ask a policy question (RAG), track order ORD1024, and file a complaint.
+                    at.chat_input[0].set_value("What is your return policy?").run(timeout=10)
+                    self.assertTrue(any("return_policy.pdf" in m.value for m in at.markdown))
+
+                    at.chat_input[0].set_value("Where is my order ORD1024?").run(timeout=10)
+                    self.assertTrue(
+                        any(m.label == "Status" and m.value == "Shipped" for m in at.metric)
+                    )
+
+                    at.chat_input[0].set_value(
+                        "I want to raise a complaint about my delayed order."
+                    ).run(timeout=10)
+                    at.chat_input[0].set_value("ORD1024").run(timeout=10)
+                    self.assertTrue(any("TKT005" in s.value for s in at.success))
+
+                    # Test refund confirmation button flow -> creates TKT006.
+                    at.chat_input[0].set_value("Give me a refund for ORD1024").run(timeout=10)
+                    next(b for b in at.button if b.label == "Confirm Request").click().run(
+                        timeout=10
+                    )
+                    self.assertTrue(any("TKT006" in s.value for s in at.success))
+
+                    # Switch to Admin Dashboard and verify total tickets reflects TKT001..TKT006.
+                    at.radio("portal_view").set_value("Admin Dashboard").run(timeout=20)
+                    self.assertFalse(at.exception)
+                    metrics = {m.label: m.value for m in at.metric}
+                    self.assertEqual(metrics["Total Tickets"], "6")
+                    self.assertEqual(metrics["Open Tickets"], "5")
 
 
 if __name__ == "__main__":

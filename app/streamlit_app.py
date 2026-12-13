@@ -289,6 +289,35 @@ def _render_sidebar(client: SupportQIApiClient) -> str | None:
     return clicked_prompt
 
 
+def _handle_confirm_request(
+    client: SupportQIApiClient,
+    customer_id: str,
+) -> None:
+    """Confirm a pending consequential request and create the review ticket."""
+    pending = st.session_state.get("pending_confirmation")
+    if not pending:
+        return
+    _submit_chat_message(
+        client,
+        pending["query"],
+        customer_id=customer_id,
+        confirmed=True,
+        explicit_order_id=pending.get("order_id"),
+    )
+
+
+def _handle_cancel_request() -> None:
+    """Cancel a pending consequential request without creating a ticket."""
+    st.session_state.pending_confirmation = None
+    st.session_state.messages.append(
+        {
+            "role": "assistant",
+            "content": "Okay, I cancelled that request and did not create a ticket.",
+            "payload": None,
+        }
+    )
+
+
 def render_chat_tab(
     client: SupportQIApiClient,
     *,
@@ -300,30 +329,6 @@ def render_chat_tab(
         "Ask a policy question, track an order (e.g., ORD1024), or raise a complaint..."
     )
     active_prompt = quick_prompt or chat_prompt
-
-    pending_confirmation = st.session_state.get("pending_confirmation")
-    if pending_confirmation:
-        st.info(
-            "Confirmation required before logging this consequential request."
-        )
-        confirm_col, cancel_col = st.columns(2)
-        if confirm_col.button("Confirm Request", type="primary", width="stretch"):
-            _submit_chat_message(
-                client,
-                pending_confirmation["query"],
-                customer_id=customer_id,
-                confirmed=True,
-                explicit_order_id=pending_confirmation.get("order_id"),
-            )
-        elif cancel_col.button("Cancel Request", width="stretch"):
-            st.session_state.pending_confirmation = None
-            st.session_state.messages.append(
-                {
-                    "role": "assistant",
-                    "content": "Okay, I cancelled that request and did not create a ticket.",
-                    "payload": None,
-                }
-            )
 
     if active_prompt:
         _submit_chat_message(client, active_prompt, customer_id=customer_id)
@@ -340,6 +345,22 @@ def render_chat_tab(
                 _render_assistant_message(message["content"], message.get("payload"))
             else:
                 st.markdown(message["content"])
+
+    if st.session_state.get("pending_confirmation"):
+        st.info("Confirmation required before logging this consequential request.")
+        confirm_col, cancel_col = st.columns(2)
+        confirm_col.button(
+            "Confirm Request",
+            type="primary",
+            width="stretch",
+            on_click=_handle_confirm_request,
+            args=(client, customer_id),
+        )
+        cancel_col.button(
+            "Cancel Request",
+            width="stretch",
+            on_click=_handle_cancel_request,
+        )
 
 
 def render_admin_tab(

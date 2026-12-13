@@ -33,3 +33,17 @@ The interface lets you index the existing PDFs in data\knowledge_base, upload
 and index additional PDFs, ask a question, and view the answer with PDF/page
 source references. Questions outside the knowledge base display the safe
 "I cannot find a reliable answer in the uploaded documents." response.
+
+Full SupportQI Portal (FastAPI + LangGraph + SQLite + Streamlit)
+1. Start the FastAPI backend (Terminal 1):
+.venv\Scripts\python.exe -m uvicorn backend.main:app --reload
+
+2. Start the Streamlit frontend (Terminal 2):
+.venv\Scripts\python.exe -m streamlit run app\streamlit_app.py
+
+The portal includes:
+- Customer Support Chat: policy/product RAG answers with PDF citations, strict-ownership order tracking, multi-turn complaint ticket creation, refund/cancellation confirmation gates, and human escalation status.
+- Admin Dashboard: live SQLite support ticket metrics, filtered ticket table, direct order lookup, and direct ticket lookup/creation.
+
+Run the full test suite:
+.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" -v
