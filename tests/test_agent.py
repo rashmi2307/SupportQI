@@ -8,6 +8,7 @@ from langchain_core.messages import AIMessage
 from langchain_core.runnables import RunnableLambda
 from pydantic import ValidationError
 
+from agent.graph import compile_agent_graph, run_agent
 from agent.nodes import (
     classify_query_node,
     complaint_node,
@@ -21,6 +22,7 @@ from agent.nodes import (
     rag_node,
 )
 from agent.routing import (
+    CLASSIFY_QUERY_NODE,
     COMPLAINT_NODE,
     HUMAN_ESCALATION_NODE,
     INTENT_TO_NODE,
@@ -295,6 +297,130 @@ class TestConditionalRouting(unittest.TestCase):
             with self.subTest(bad_state=bad_state):
                 with self.assertRaises(ValueError):
                     route_query(bad_state)  # type: ignore[arg-type]
+
+
+class TestCompiledAgentGraph(unittest.TestCase):
+    """Step 5 end-to-end tests for the compiled LangGraph StateGraph."""
+
+    def _build_test_graph(self, *, rag_chunks: list[Document], tickets: list[dict]):
+        classifier_model = FakeStructuredChatModel(
+            TestClassifyQueryNode._route_test_classifier
+        )
+        rag_model = RunnableLambda(
+            lambda _prompt: AIMessage(
+                content="Items may be returned within 30 days with original packaging."
+            )
+        )
+        return compile_agent_graph(
+            classifier_model=classifier_model,
+            rag_chat_model=rag_model,
+            ticket_store=tickets,
+        )
+
+    def test_graph_routes_each_workflow_end_to_end(self) -> None:
+        fake_chunks = [
+            Document(
+                page_content="Return items within 30 days with original packaging.",
+                metadata={"source": "return_policy.pdf", "page": 1},
+            )
+        ]
+        tickets: list[dict] = []
+        graph = self._build_test_graph(rag_chunks=fake_chunks, tickets=tickets)
+
+        with patch("agent.nodes.retrieve_relevant_chunks", return_value=fake_chunks):
+            rag_state = run_agent(
+                "What is your return policy?",
+                compiled_graph=graph,
+            )
+            order_state = run_agent(
+                "Where is my order ORD1024?",
+                compiled_graph=graph,
+            )
+            complaint_state = run_agent(
+                "My laptop arrived damaged",
+                compiled_graph=graph,
+            )
+            escalation_state = run_agent(
+                "I want to speak to a human manager",
+                compiled_graph=graph,
+            )
+
+        self.assertEqual(rag_state["intent"], "knowledge_query")
+        self.assertEqual(
+            rag_state["answer"],
+            "Items may be returned within 30 days with original packaging.",
+        )
+        self.assertEqual(rag_state["sources"], [{"source": "return_policy.pdf", "page": 2}])
+        self.assertNotIn("ticket", rag_state)
+
+        self.assertEqual(order_state["intent"], "order_tracking")
+        self.assertEqual(order_state["order_id"], "ORD1024")
+        self.assertEqual(order_state["order_details"]["status"], "In Transit")
+        self.assertIn("ORD1024", order_state["answer"])
+        self.assertNotIn("ticket", order_state)
+
+        self.assertEqual(complaint_state["intent"], "complaint")
+        self.assertFalse(complaint_state["escalated"])
+        self.assertEqual(complaint_state["ticket"]["category"], "complaint")
+        self.assertIn(complaint_state["ticket"]["ticket_id"], complaint_state["answer"])
+
+        self.assertEqual(escalation_state["intent"], "human_escalation")
+        self.assertTrue(escalation_state["escalated"])
+        self.assertEqual(escalation_state["ticket"]["category"], "human_escalation")
+        self.assertEqual(escalation_state["ticket"]["priority"], "high")
+        self.assertIn(
+            escalation_state["ticket"]["ticket_id"], escalation_state["answer"]
+        )
+        self.assertEqual(len(tickets), 2)
+
+    def test_graph_executes_only_selected_branch_node(self) -> None:
+        tickets: list[dict] = []
+
+        def _classifier(prompt: str) -> QueryClassification:
+            customer_query = prompt.split("Customer query:\n", maxsplit=1)[-1].lower()
+            if "order" in customer_query and "ord1024" in customer_query:
+                return QueryClassification(intent="order_tracking", order_id="ORD1024")
+            if "order" in customer_query:
+                return QueryClassification(intent="order_tracking", order_id=None)
+            if "damaged" in customer_query:
+                return QueryClassification(intent="complaint", order_id=None)
+            if "human" in customer_query:
+                return QueryClassification(intent="human_escalation", order_id=None)
+            return QueryClassification(intent="knowledge_query", order_id=None)
+
+        graph = compile_agent_graph(
+            classifier_model=FakeStructuredChatModel(_classifier),
+            rag_chat_model=RunnableLambda(
+                lambda _prompt: AIMessage(content="Grounded answer.")
+            ),
+            ticket_store=tickets,
+        )
+
+        expected_sequences = {
+            "What is the return policy?": [CLASSIFY_QUERY_NODE, RAG_NODE],
+            "Where is my order ORD1024?": [CLASSIFY_QUERY_NODE, ORDER_LOOKUP_NODE],
+            "My package arrived damaged": [CLASSIFY_QUERY_NODE, COMPLAINT_NODE],
+            "Connect me to a human": [CLASSIFY_QUERY_NODE, HUMAN_ESCALATION_NODE],
+        }
+
+        fake_chunks = [
+            Document(
+                page_content="Return policy text.",
+                metadata={"source": "return_policy.pdf", "page": 0},
+            )
+        ]
+        with patch("agent.nodes.retrieve_relevant_chunks", return_value=fake_chunks):
+            for query, expected_nodes in expected_sequences.items():
+                with self.subTest(query=query):
+                    executed_nodes = [
+                        list(step.keys())[0]
+                        for step in graph.stream({"query": query})
+                    ]
+                    self.assertEqual(executed_nodes, expected_nodes)
+
+    def test_run_agent_rejects_empty_query(self) -> None:
+        with self.assertRaises(ValueError):
+            run_agent("   ")
 
 
 if __name__ == "__main__":
