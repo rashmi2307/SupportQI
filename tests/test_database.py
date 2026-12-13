@@ -47,6 +47,9 @@ class TestDatabaseSchemaAndSeeding(unittest.TestCase):
                         ("ORD1024", "CUST100", "Laptop", "Shipped"),
                         ("ORD1025", "CUST101", "Headphones", "Delivered"),
                         ("ORD1026", "CUST100", "Keyboard", "Processing"),
+                        ("ORD1027", "CUST102", "27-inch Monitor", "Delayed"),
+                        ("ORD1028", "CUST101", "Webcam HD", "Out for Delivery"),
+                        ("ORD1029", "CUST102", "Ergonomic Mouse", "Cancelled"),
                     ],
                 )
 
@@ -58,6 +61,8 @@ class TestDatabaseSchemaAndSeeding(unittest.TestCase):
                     [
                         ("TKT001", "Delayed delivery", "Open"),
                         ("TKT002", "Payment issue", "Open"),
+                        ("TKT003", "Request supervisor review for delayed monitor", "Open"),
+                        ("TKT004", "Missing ear cushion replacement sent", "Resolved"),
                     ],
                 )
 
@@ -143,23 +148,29 @@ class TestDatabaseOperations(unittest.TestCase):
                 db_path=db_path,
             )
 
-            self.assertEqual(first["ticket_id"], "TKT003")
+            self.assertEqual(first["ticket_id"], "TKT005")
             self.assertEqual(first["order_id"], "ORD1024")
             self.assertEqual(first["status"], "Open")
-            self.assertEqual(second["ticket_id"], "TKT004")
+            self.assertEqual(second["ticket_id"], "TKT006")
             self.assertEqual(second["category"], "human_escalation")
 
             # Persisted across a fresh connection read.
-            fetched = get_ticket("tkt003", customer_id="CUST100", db_path=db_path)
+            fetched = get_ticket("tkt005", customer_id="CUST100", db_path=db_path)
             self.assertIsNotNone(fetched)
             assert fetched is not None
             self.assertEqual(fetched["customer_issue"], "Delayed delivery on my laptop")
 
             # Cross-customer ticket access is blocked when customer_id is supplied.
-            self.assertIsNone(get_ticket("TKT003", customer_id="CUST101", db_path=db_path))
+            self.assertIsNone(get_ticket("TKT005", customer_id="CUST101", db_path=db_path))
 
             cust100_tickets = list_tickets(customer_id="CUST100", db_path=db_path)
-            self.assertEqual([t["ticket_id"] for t in cust100_tickets], ["TKT001", "TKT003"])
+            self.assertEqual([t["ticket_id"] for t in cust100_tickets], ["TKT001", "TKT005"])
+
+            escalated_tickets = list_tickets(category="human_escalation", db_path=db_path)
+            self.assertEqual([t["ticket_id"] for t in escalated_tickets], ["TKT003", "TKT006"])
+
+            resolved_tickets = list_tickets(status="resolved", db_path=db_path)
+            self.assertEqual([t["ticket_id"] for t in resolved_tickets], ["TKT004"])
 
     def test_create_ticket_blocks_attaching_another_customers_order(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

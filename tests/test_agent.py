@@ -240,11 +240,11 @@ class TestAgentToolsAndNodes(unittest.TestCase):
                 customer_id="CUST100",
                 db_path=db_path,
             )
-            self.assertEqual(ticket["ticket_id"], "TKT003")
+            self.assertEqual(ticket["ticket_id"], "TKT005")
             self.assertEqual(ticket["priority"], "medium")
             self.assertEqual(ticket["status"], "Open")
 
-            stored = get_ticket("TKT003", customer_id="CUST100", db_path=db_path)
+            stored = get_ticket("TKT005", customer_id="CUST100", db_path=db_path)
             self.assertIsNotNone(stored)
             assert stored is not None
             self.assertEqual(stored["customer_issue"], "Delayed delivery for my laptop")
@@ -394,9 +394,9 @@ class TestAgentToolsAndNodes(unittest.TestCase):
             )
             self.assertIsNotNone(created_state["ticket"])
             assert created_state["ticket"] is not None
-            self.assertEqual(created_state["ticket"]["ticket_id"], "TKT003")
-            self.assertIn("TKT003", created_state["answer"])
-            self.assertIsNotNone(get_ticket("TKT003", db_path=db_path))
+            self.assertEqual(created_state["ticket"]["ticket_id"], "TKT005")
+            self.assertIn("TKT005", created_state["answer"])
+            self.assertIsNotNone(get_ticket("TKT005", db_path=db_path))
 
     def test_complaint_node_requires_confirmation_for_refund_and_blocks_auto_refund(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -430,9 +430,9 @@ class TestAgentToolsAndNodes(unittest.TestCase):
             self.assertFalse(confirmed["needs_confirmation"])
             self.assertIsNotNone(confirmed["ticket"])
             assert confirmed["ticket"] is not None
-            self.assertEqual(confirmed["ticket"]["ticket_id"], "TKT003")
+            self.assertEqual(confirmed["ticket"]["ticket_id"], "TKT005")
             self.assertIn("not executed", confirmed["answer"].lower())
-            self.assertIn("TKT003", confirmed["answer"])
+            self.assertIn("TKT005", confirmed["answer"])
 
     def test_complaint_and_escalation_nodes_create_distinct_outcomes(self) -> None:
         tickets: list[dict] = []
@@ -671,9 +671,9 @@ class TestCompiledAgentGraph(unittest.TestCase):
             self.assertEqual(turn1["intent"], "complaint")
             self.assertEqual(turn1["missing_info"], ["order_id"])
             self.assertIsNone(turn1["ticket"])
-            self.assertIsNone(get_ticket("TKT003", db_path=db_path))
+            self.assertIsNone(get_ticket("TKT005", db_path=db_path))
 
-            # 3. Follow-up with order_id saves ticket TKT003 to SQLite and returns its ID.
+            # 3. Follow-up with order_id saves ticket TKT005 to SQLite and returns its ID.
             turn2 = run_agent(
                 "My delayed order is ORD1024",
                 customer_id="CUST100",
@@ -681,9 +681,9 @@ class TestCompiledAgentGraph(unittest.TestCase):
             )
             self.assertIsNotNone(turn2["ticket"])
             assert turn2["ticket"] is not None
-            self.assertEqual(turn2["ticket"]["ticket_id"], "TKT003")
-            self.assertIn("TKT003", turn2["answer"])
-            persisted = get_ticket("TKT003", customer_id="CUST100", db_path=db_path)
+            self.assertEqual(turn2["ticket"]["ticket_id"], "TKT005")
+            self.assertIn("TKT005", turn2["answer"])
+            persisted = get_ticket("TKT005", customer_id="CUST100", db_path=db_path)
             self.assertIsNotNone(persisted)
             assert persisted is not None
             self.assertEqual(persisted["order_id"], "ORD1024")
@@ -697,7 +697,7 @@ class TestCompiledAgentGraph(unittest.TestCase):
             )
             self.assertTrue(unconfirmed_refund["needs_confirmation"])
             self.assertIsNone(unconfirmed_refund["ticket"])
-            self.assertIsNone(get_ticket("TKT004", db_path=db_path))
+            self.assertIsNone(get_ticket("TKT006", db_path=db_path))
 
             confirmed_refund = run_agent(
                 "Confirm refund review request for ORD1024",
@@ -708,10 +708,10 @@ class TestCompiledAgentGraph(unittest.TestCase):
             self.assertFalse(confirmed_refund["needs_confirmation"])
             self.assertIsNotNone(confirmed_refund["ticket"])
             assert confirmed_refund["ticket"] is not None
-            self.assertEqual(confirmed_refund["ticket"]["ticket_id"], "TKT004")
+            self.assertEqual(confirmed_refund["ticket"]["ticket_id"], "TKT006")
             self.assertIn("not executed", confirmed_refund["answer"].lower())
             self.assertIsNotNone(
-                get_ticket("TKT004", customer_id="CUST100", db_path=db_path)
+                get_ticket("TKT006", customer_id="CUST100", db_path=db_path)
             )
 
 

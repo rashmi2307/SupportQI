@@ -4,10 +4,33 @@ from fastapi import APIRouter, Header, HTTPException, Query, Request, status
 
 from backend.dependencies import resolve_customer_id
 from backend.schemas import CreateTicketRequest, TicketResponse
-from database.operations import create_ticket, get_ticket
+from database.operations import create_ticket, get_ticket, list_tickets
 
 
 router = APIRouter(tags=["tickets"])
+
+
+@router.get("/tickets", response_model=list[TicketResponse])
+def list_support_tickets_route(
+    request: Request,
+    customer_id: str | None = Query(default=None),
+    status_filter: str | None = Query(default=None, alias="status"),
+    category: str | None = Query(default=None),
+    x_customer_id: str | None = Header(default=None, alias="X-Customer-Id"),
+) -> list[TicketResponse]:
+    """List support tickets for the admin dashboard or a specific customer."""
+    effective_customer_id = resolve_customer_id(
+        customer_id,
+        x_customer_id,
+        required=False,
+    )
+    tickets = list_tickets(
+        customer_id=effective_customer_id,
+        status=status_filter,
+        category=category,
+        db_path=request.app.state.db_path,
+    )
+    return [TicketResponse(**ticket) for ticket in tickets]
 
 
 @router.post(

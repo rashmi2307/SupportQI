@@ -199,30 +199,32 @@ def get_ticket(
 def list_tickets(
     *,
     customer_id: str | None = None,
+    status: str | None = None,
+    category: str | None = None,
     db_path: str | Path | None = None,
 ) -> list[dict[str, Any]]:
-    """List support tickets ordered by creation order."""
+    """List support tickets ordered by creation order with optional filters."""
     _ensure_database_ready(db_path)
 
+    clauses: list[str] = []
+    params: list[str] = []
+    if customer_id is not None:
+        clauses.append("customer_id = ?")
+        params.append(validate_customer_id(customer_id))
+    if isinstance(status, str) and status.strip():
+        clauses.append("LOWER(status) = LOWER(?)")
+        params.append(status.strip())
+    if isinstance(category, str) and category.strip():
+        clauses.append("LOWER(category) = LOWER(?)")
+        params.append(category.strip())
+
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    query = (
+        "SELECT ticket_id, customer_id, order_id, customer_issue, category, status, created_at "
+        f"FROM support_tickets {where_sql} ORDER BY id ASC"
+    )
+
     with db_session(db_path) as connection:
-        if customer_id is not None:
-            normalized_customer_id = validate_customer_id(customer_id)
-            rows = connection.execute(
-                """
-                SELECT ticket_id, customer_id, order_id, customer_issue, category, status, created_at
-                FROM support_tickets
-                WHERE customer_id = ?
-                ORDER BY id ASC
-                """,
-                (normalized_customer_id,),
-            ).fetchall()
-        else:
-            rows = connection.execute(
-                """
-                SELECT ticket_id, customer_id, order_id, customer_issue, category, status, created_at
-                FROM support_tickets
-                ORDER BY id ASC
-                """
-            ).fetchall()
+        rows = connection.execute(query, tuple(params)).fetchall()
 
     return [dict(row) for row in rows]

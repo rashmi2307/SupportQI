@@ -32,6 +32,9 @@ SEED_ORDERS: tuple[tuple[str, str, str, str, str], ...] = (
     ("ORD1024", "CUST100", "Laptop", "Shipped", "2026-12-13T00:00:00+00:00"),
     ("ORD1025", "CUST101", "Headphones", "Delivered", "2026-12-13T00:00:00+00:00"),
     ("ORD1026", "CUST100", "Keyboard", "Processing", "2026-12-13T00:00:00+00:00"),
+    ("ORD1027", "CUST102", "27-inch Monitor", "Delayed", "2026-12-13T00:00:00+00:00"),
+    ("ORD1028", "CUST101", "Webcam HD", "Out for Delivery", "2026-12-13T00:00:00+00:00"),
+    ("ORD1029", "CUST102", "Ergonomic Mouse", "Cancelled", "2026-12-13T00:00:00+00:00"),
 )
 
 SEED_SUPPORT_TICKETS: tuple[
@@ -53,6 +56,24 @@ SEED_SUPPORT_TICKETS: tuple[
         "Payment issue",
         "complaint",
         "Open",
+        "2026-12-13T00:00:00+00:00",
+    ),
+    (
+        "TKT003",
+        "CUST102",
+        "ORD1027",
+        "Request supervisor review for delayed monitor",
+        "human_escalation",
+        "Open",
+        "2026-12-13T00:00:00+00:00",
+    ),
+    (
+        "TKT004",
+        "CUST101",
+        "ORD1025",
+        "Missing ear cushion replacement sent",
+        "complaint",
+        "Resolved",
         "2026-12-13T00:00:00+00:00",
     ),
 )

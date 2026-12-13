@@ -205,11 +205,11 @@ class TestChatEndpoint(unittest.TestCase):
         self.assertIsNone(missing.json()["ticket"])
 
         self.assertEqual(created.status_code, 200)
-        self.assertEqual(created.json()["ticket"]["ticket_id"], "TKT003")
+        self.assertEqual(created.json()["ticket"]["ticket_id"], "TKT005")
 
         self.assertEqual(escalated.status_code, 200)
         self.assertTrue(escalated.json()["escalated"])
-        self.assertEqual(escalated.json()["ticket"]["ticket_id"], "TKT004")
+        self.assertEqual(escalated.json()["ticket"]["ticket_id"], "TKT006")
 
         self.assertEqual(refund_unconfirmed.status_code, 200)
         self.assertTrue(refund_unconfirmed.json()["needs_confirmation"])
@@ -217,7 +217,7 @@ class TestChatEndpoint(unittest.TestCase):
 
         self.assertEqual(refund_confirmed.status_code, 200)
         self.assertFalse(refund_confirmed.json()["needs_confirmation"])
-        self.assertEqual(refund_confirmed.json()["ticket"]["ticket_id"], "TKT005")
+        self.assertEqual(refund_confirmed.json()["ticket"]["ticket_id"], "TKT007")
 
     def test_chat_rejects_blank_query_with_422(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -298,12 +298,16 @@ class TestTicketsEndpoint(unittest.TestCase):
                     },
                 )
                 fetched_owner = client.get(
-                    "/tickets/TKT003",
+                    "/tickets/TKT005",
                     headers={"X-Customer-Id": "CUST100"},
                 )
                 fetched_other = client.get(
-                    "/tickets/TKT003",
+                    "/tickets/TKT005",
                     headers={"X-Customer-Id": "CUST101"},
+                )
+                all_tickets = client.get("/tickets")
+                open_escalations = client.get(
+                    "/tickets?status=Open&category=human_escalation"
                 )
 
         self.assertEqual(seeded.status_code, 200)
@@ -311,13 +315,24 @@ class TestTicketsEndpoint(unittest.TestCase):
         self.assertEqual(seeded.json()["status"], "Open")
 
         self.assertEqual(created.status_code, 201)
-        self.assertEqual(created.json()["ticket_id"], "TKT003")
+        self.assertEqual(created.json()["ticket_id"], "TKT005")
         self.assertEqual(created.json()["order_id"], "ORD1024")
         self.assertEqual(created.json()["status"], "Open")
 
         self.assertEqual(fetched_owner.status_code, 200)
         self.assertEqual(fetched_owner.json()["customer_issue"], "Delayed shipping on laptop")
         self.assertEqual(fetched_other.status_code, 404)
+
+        self.assertEqual(all_tickets.status_code, 200)
+        self.assertEqual(
+            [t["ticket_id"] for t in all_tickets.json()],
+            ["TKT001", "TKT002", "TKT003", "TKT004", "TKT005"],
+        )
+        self.assertEqual(open_escalations.status_code, 200)
+        self.assertEqual(
+            [t["ticket_id"] for t in open_escalations.json()],
+            ["TKT003"],
+        )
 
     def test_ticket_endpoints_validate_inputs_and_ownership(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -390,7 +405,7 @@ class TestEndToEndApiWorkflow(unittest.TestCase):
                         },
                     )
                     ticket_lookup = client.get(
-                        "/tickets/TKT003",
+                        "/tickets/TKT005",
                         headers={"X-Customer-Id": "CUST100"},
                     )
                     direct_ticket = client.post(
@@ -400,7 +415,7 @@ class TestEndToEndApiWorkflow(unittest.TestCase):
                             "customer_id": "CUST100",
                         },
                     )
-                    direct_ticket_lookup = client.get("/tickets/TKT004")
+                    direct_ticket_lookup = client.get("/tickets/TKT006")
 
         self.assertEqual(health.status_code, 200)
         self.assertEqual(rag_chat.status_code, 200)
@@ -413,14 +428,14 @@ class TestEndToEndApiWorkflow(unittest.TestCase):
         self.assertEqual(order_api.json()["product"], "Laptop")
 
         self.assertEqual(complaint_step1.json()["missing_info"], ["order_id"])
-        self.assertEqual(complaint_step2.json()["ticket"]["ticket_id"], "TKT003")
+        self.assertEqual(complaint_step2.json()["ticket"]["ticket_id"], "TKT005")
 
         self.assertEqual(ticket_lookup.status_code, 200)
         self.assertEqual(ticket_lookup.json()["order_id"], "ORD1024")
         self.assertEqual(ticket_lookup.json()["status"], "Open")
 
         self.assertEqual(direct_ticket.status_code, 201)
-        self.assertEqual(direct_ticket.json()["ticket_id"], "TKT004")
+        self.assertEqual(direct_ticket.json()["ticket_id"], "TKT006")
         self.assertEqual(direct_ticket_lookup.status_code, 200)
         self.assertEqual(direct_ticket_lookup.json()["customer_issue"], "Follow-up request")
 
