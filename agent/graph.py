@@ -46,6 +46,7 @@ def build_agent_graph(
     embeddings: Embeddings | None = None,
     k: int = 4,
     max_distance: float = DEFAULT_MAX_DISTANCE,
+    db_path: str | Path | None = None,
     orders_store: Mapping[str, Mapping[str, Any]] | None = None,
     ticket_store: list[dict[str, Any]] | None = None,
 ) -> StateGraph:
@@ -74,15 +75,24 @@ def build_agent_graph(
     )
     graph.add_node(
         ORDER_LOOKUP_NODE,
-        make_order_lookup_node(orders_store=orders_store),
+        make_order_lookup_node(
+            db_path=db_path,
+            orders_store=orders_store,
+        ),
     )
     graph.add_node(
         COMPLAINT_NODE,
-        make_complaint_node(ticket_store=ticket_store),
+        make_complaint_node(
+            db_path=db_path,
+            ticket_store=ticket_store,
+        ),
     )
     graph.add_node(
         HUMAN_ESCALATION_NODE,
-        make_human_escalation_node(ticket_store=ticket_store),
+        make_human_escalation_node(
+            db_path=db_path,
+            ticket_store=ticket_store,
+        ),
     )
 
     graph.add_edge(START, CLASSIFY_QUERY_NODE)
@@ -105,6 +115,9 @@ def compile_agent_graph(**graph_kwargs: Any) -> CompiledStateGraph:
 def run_agent(
     query: str,
     *,
+    customer_id: str | None = None,
+    order_id: str | None = None,
+    confirmed: bool = False,
     compiled_graph: CompiledStateGraph | None = None,
     **graph_kwargs: Any,
 ) -> AgentState:
@@ -117,4 +130,13 @@ def run_agent(
         if compiled_graph is not None
         else compile_agent_graph(**graph_kwargs)
     )
-    return graph.invoke({"query": query.strip()})
+    initial_state: AgentState = {
+        "query": query.strip(),
+        "confirmed": confirmed,
+    }
+    if isinstance(customer_id, str) and customer_id.strip():
+        initial_state["customer_id"] = customer_id.strip()
+    if isinstance(order_id, str) and order_id.strip():
+        initial_state["order_id"] = order_id.strip()
+
+    return graph.invoke(initial_state)

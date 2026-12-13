@@ -603,6 +603,117 @@ class TestCompiledAgentGraph(unittest.TestCase):
         with self.assertRaises(ValueError):
             run_agent("   ")
 
+    def test_graph_runs_sqlite_tools_with_ownership_and_persistence(self) -> None:
+        def _phase4_classifier(prompt: str) -> QueryClassification:
+            customer_query = prompt.split("Customer query:\n", maxsplit=1)[-1].lower()
+            order_id = None
+            if "ord1024" in customer_query:
+                order_id = "ORD1024"
+            elif "ord1025" in customer_query:
+                order_id = "ORD1025"
+
+            if "refund" in customer_query:
+                return QueryClassification(
+                    intent="complaint",
+                    order_id=order_id,
+                    requested_action="refund",
+                )
+            if "complaint" in customer_query or "delayed" in customer_query:
+                return QueryClassification(
+                    intent="complaint",
+                    order_id=order_id,
+                    requested_action="none",
+                )
+            if "order" in customer_query:
+                return QueryClassification(
+                    intent="order_tracking",
+                    order_id=order_id,
+                    requested_action="none",
+                )
+            return QueryClassification(
+                intent="knowledge_query",
+                order_id=None,
+                requested_action="none",
+            )
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            db_path = Path(tmp_dir) / "e2e_supportqi.db"
+            initialize_database(db_path)
+            graph = compile_agent_graph(
+                classifier_model=FakeStructuredChatModel(_phase4_classifier),
+                db_path=db_path,
+            )
+
+            # 1. Strict ownership order lookup: own order succeeds, other customer's denied.
+            own_order = run_agent(
+                "Where is my order ORD1024?",
+                customer_id="CUST100",
+                compiled_graph=graph,
+            )
+            self.assertEqual(own_order["order_details"]["product"], "Laptop")
+            self.assertEqual(own_order["order_details"]["status"], "Shipped")
+
+            other_order = run_agent(
+                "Where is my order ORD1025?",
+                customer_id="CUST100",
+                compiled_graph=graph,
+            )
+            self.assertIsNone(other_order["order_details"])
+            self.assertNotIn("Headphones", other_order["answer"])
+            self.assertNotIn("Delivered", other_order["answer"])
+
+            # 2. Delayed-order complaint without order_id asks for missing info first.
+            turn1 = run_agent(
+                "I want to raise a complaint about my delayed order.",
+                customer_id="CUST100",
+                compiled_graph=graph,
+            )
+            self.assertEqual(turn1["intent"], "complaint")
+            self.assertEqual(turn1["missing_info"], ["order_id"])
+            self.assertIsNone(turn1["ticket"])
+            self.assertIsNone(get_ticket("TKT003", db_path=db_path))
+
+            # 3. Follow-up with order_id saves ticket TKT003 to SQLite and returns its ID.
+            turn2 = run_agent(
+                "My delayed order is ORD1024",
+                customer_id="CUST100",
+                compiled_graph=graph,
+            )
+            self.assertIsNotNone(turn2["ticket"])
+            assert turn2["ticket"] is not None
+            self.assertEqual(turn2["ticket"]["ticket_id"], "TKT003")
+            self.assertIn("TKT003", turn2["answer"])
+            persisted = get_ticket("TKT003", customer_id="CUST100", db_path=db_path)
+            self.assertIsNotNone(persisted)
+            assert persisted is not None
+            self.assertEqual(persisted["order_id"], "ORD1024")
+            self.assertEqual(persisted["status"], "Open")
+
+            # 4. Refund request requires confirmation and never executes an automated refund.
+            unconfirmed_refund = run_agent(
+                "Give me a refund for ORD1024",
+                customer_id="CUST100",
+                compiled_graph=graph,
+            )
+            self.assertTrue(unconfirmed_refund["needs_confirmation"])
+            self.assertIsNone(unconfirmed_refund["ticket"])
+            self.assertIsNone(get_ticket("TKT004", db_path=db_path))
+
+            confirmed_refund = run_agent(
+                "Confirm refund review request for ORD1024",
+                customer_id="CUST100",
+                confirmed=True,
+                compiled_graph=graph,
+            )
+            self.assertFalse(confirmed_refund["needs_confirmation"])
+            self.assertIsNotNone(confirmed_refund["ticket"])
+            assert confirmed_refund["ticket"] is not None
+            self.assertEqual(confirmed_refund["ticket"]["ticket_id"], "TKT004")
+            self.assertIn("not executed", confirmed_refund["answer"].lower())
+            self.assertIsNotNone(
+                get_ticket("TKT004", customer_id="CUST100", db_path=db_path)
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
