@@ -1,5 +1,7 @@
 """Focused unit tests for the LangGraph support agent."""
 
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -31,7 +33,9 @@ from agent.routing import (
     route_query,
 )
 from agent.state import AgentState, QueryClassification, VALID_INTENTS
-from agent.tools import create_support_ticket, lookup_order
+from agent.tools import DEFAULT_ORDERS, create_support_ticket, get_order_details, lookup_order
+from database.models import initialize_database
+from database.operations import get_ticket
 from rag.retriever import NO_RELEVANT_ANSWER
 
 
@@ -177,15 +181,53 @@ class TestAgentToolsAndNodes(unittest.TestCase):
     """Step 3 tests for tools and domain action nodes."""
 
     def test_lookup_order_normalizes_id_and_handles_missing(self) -> None:
-        order = lookup_order("  ord1024  ")
-        self.assertIsNotNone(order)
-        assert order is not None
-        self.assertEqual(order["order_id"], "ORD1024")
-        self.assertEqual(order["status"], "In Transit")
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            db_path = Path(tmp_dir) / "tools.db"
+            initialize_database(db_path)
 
-        self.assertIsNone(lookup_order("ORD9999"))
-        with self.assertRaises(ValueError):
-            lookup_order("   ")
+            order = get_order_details(
+                "  ord1024  ",
+                customer_id="CUST100",
+                db_path=db_path,
+            )
+            self.assertIsNotNone(order)
+            assert order is not None
+            self.assertEqual(order["order_id"], "ORD1024")
+            self.assertEqual(order["product"], "Laptop")
+            self.assertEqual(order["status"], "Shipped")
+
+            # Strict ownership prevents seeing CUST101's order.
+            self.assertIsNone(
+                get_order_details("ORD1025", customer_id="CUST100", db_path=db_path)
+            )
+            self.assertIsNone(
+                lookup_order("ORD9999", customer_id="CUST100", db_path=db_path)
+            )
+            with self.assertRaises(ValueError):
+                get_order_details("BAD-ID", customer_id="CUST100", db_path=db_path)
+            with self.assertRaises(ValueError):
+                get_order_details("ORD1024", customer_id="", db_path=db_path)
+
+    def test_create_support_ticket_persists_in_sqlite_when_db_path_used(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            db_path = Path(tmp_dir) / "tickets.db"
+            initialize_database(db_path)
+
+            ticket = create_support_ticket(
+                "Delayed delivery for my laptop",
+                "complaint",
+                order_id="ord1024",
+                customer_id="CUST100",
+                db_path=db_path,
+            )
+            self.assertEqual(ticket["ticket_id"], "TKT003")
+            self.assertEqual(ticket["priority"], "medium")
+            self.assertEqual(ticket["status"], "Open")
+
+            stored = get_ticket("TKT003", customer_id="CUST100", db_path=db_path)
+            self.assertIsNotNone(stored)
+            assert stored is not None
+            self.assertEqual(stored["customer_issue"], "Delayed delivery for my laptop")
 
     def test_create_support_ticket_sets_defaults_and_records_ticket(self) -> None:
         tickets: list[dict] = []
@@ -240,18 +282,21 @@ class TestAgentToolsAndNodes(unittest.TestCase):
         self.assertEqual(result["sources"], [])
 
     def test_order_lookup_node_handles_found_unknown_and_missing_id(self) -> None:
-        node = make_order_lookup_node()
+        node = make_order_lookup_node(orders_store=DEFAULT_ORDERS)
 
         found = node({"query": "Where is my order ORD1024?", "order_id": "ORD1024"})
         self.assertIsNotNone(found["order_details"])
         self.assertIn("ORD1024", found["answer"])
-        self.assertIn("In Transit", found["answer"])
+        self.assertIn("Shipped", found["answer"])
 
         unknown = node({"query": "Where is ORD9999?", "order_id": "ORD9999"})
         self.assertIsNone(unknown["order_details"])
         self.assertIn("ORD9999", unknown["answer"])
 
-        missing = order_lookup_node({"query": "Where is my order?", "order_id": None})
+        missing = order_lookup_node(
+            {"query": "Where is my order?", "order_id": None},
+            orders_store=DEFAULT_ORDERS,
+        )
         self.assertIsNone(missing["order_details"])
         self.assertIn("order ID", missing["answer"])
 
@@ -314,6 +359,7 @@ class TestCompiledAgentGraph(unittest.TestCase):
         return compile_agent_graph(
             classifier_model=classifier_model,
             rag_chat_model=rag_model,
+            orders_store=DEFAULT_ORDERS,
             ticket_store=tickets,
         )
 
@@ -355,7 +401,7 @@ class TestCompiledAgentGraph(unittest.TestCase):
 
         self.assertEqual(order_state["intent"], "order_tracking")
         self.assertEqual(order_state["order_id"], "ORD1024")
-        self.assertEqual(order_state["order_details"]["status"], "In Transit")
+        self.assertEqual(order_state["order_details"]["status"], "Shipped")
         self.assertIn("ORD1024", order_state["answer"])
         self.assertNotIn("ticket", order_state)
 
@@ -393,6 +439,7 @@ class TestCompiledAgentGraph(unittest.TestCase):
             rag_chat_model=RunnableLambda(
                 lambda _prompt: AIMessage(content="Grounded answer.")
             ),
+            orders_store=DEFAULT_ORDERS,
             ticket_store=tickets,
         )
 
