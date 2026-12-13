@@ -10,6 +10,13 @@ from database.models import (
     SEED_SUPPORT_TICKETS,
     initialize_database,
 )
+from database.operations import (
+    create_ticket,
+    get_order_details,
+    get_ticket,
+    list_tickets,
+    validate_order_id,
+)
 
 
 class TestDatabaseSchemaAndSeeding(unittest.TestCase):
@@ -78,6 +85,97 @@ class TestDatabaseSchemaAndSeeding(unittest.TestCase):
 
             self.assertEqual(order_count, 0)
             self.assertEqual(ticket_count, 0)
+
+
+class TestDatabaseOperations(unittest.TestCase):
+    """Step 2 tests for validated order lookups and ticket creation."""
+
+    def test_validate_order_id_normalizes_and_rejects_malformed_inputs(self) -> None:
+        self.assertEqual(validate_order_id("  ord1024 "), "ORD1024")
+        for bad_id in ("", "   ", "1024", "ORD12", "ORD1024; DROP TABLE orders;", "TKT001"):
+            with self.subTest(bad_id=bad_id):
+                with self.assertRaises(ValueError):
+                    validate_order_id(bad_id)
+
+    def test_get_order_details_enforces_strict_customer_ownership(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            db_path = Path(tmp_dir) / "orders.db"
+            initialize_database(db_path)
+
+            own_order = get_order_details(
+                "ord1024",
+                customer_id="CUST100",
+                db_path=db_path,
+            )
+            self.assertIsNotNone(own_order)
+            assert own_order is not None
+            self.assertEqual(own_order["order_id"], "ORD1024")
+            self.assertEqual(own_order["product"], "Laptop")
+            self.assertEqual(own_order["status"], "Shipped")
+
+            # Another customer's order must not be exposed.
+            other_customer_order = get_order_details(
+                "ORD1025",
+                customer_id="CUST100",
+                db_path=db_path,
+            )
+            self.assertIsNone(other_customer_order)
+
+            # Missing or blank customer_id must be rejected under strict ownership.
+            with self.assertRaises(ValueError):
+                get_order_details("ORD1024", customer_id="   ", db_path=db_path)
+
+    def test_create_ticket_persists_sequential_ids_and_validates_inputs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            db_path = Path(tmp_dir) / "tickets.db"
+            initialize_database(db_path)
+
+            first = create_ticket(
+                "Delayed delivery on my laptop",
+                order_id="ord1024",
+                customer_id="CUST100",
+                db_path=db_path,
+            )
+            second = create_ticket(
+                "Need human specialist",
+                category="human_escalation",
+                customer_id="CUST101",
+                db_path=db_path,
+            )
+
+            self.assertEqual(first["ticket_id"], "TKT003")
+            self.assertEqual(first["order_id"], "ORD1024")
+            self.assertEqual(first["status"], "Open")
+            self.assertEqual(second["ticket_id"], "TKT004")
+            self.assertEqual(second["category"], "human_escalation")
+
+            # Persisted across a fresh connection read.
+            fetched = get_ticket("tkt003", customer_id="CUST100", db_path=db_path)
+            self.assertIsNotNone(fetched)
+            assert fetched is not None
+            self.assertEqual(fetched["customer_issue"], "Delayed delivery on my laptop")
+
+            # Cross-customer ticket access is blocked when customer_id is supplied.
+            self.assertIsNone(get_ticket("TKT003", customer_id="CUST101", db_path=db_path))
+
+            cust100_tickets = list_tickets(customer_id="CUST100", db_path=db_path)
+            self.assertEqual([t["ticket_id"] for t in cust100_tickets], ["TKT001", "TKT003"])
+
+    def test_create_ticket_blocks_attaching_another_customers_order(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            db_path = Path(tmp_dir) / "tickets_isolation.db"
+            initialize_database(db_path)
+
+            with self.assertRaises(PermissionError):
+                create_ticket(
+                    "Trying to inspect another order",
+                    order_id="ORD1025",
+                    customer_id="CUST100",
+                    db_path=db_path,
+                )
+
+            with self.assertRaises(ValueError):
+                create_ticket("   ", db_path=db_path)
 
 
 if __name__ == "__main__":
