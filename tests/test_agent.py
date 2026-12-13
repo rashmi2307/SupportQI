@@ -20,6 +20,14 @@ from agent.nodes import (
     order_lookup_node,
     rag_node,
 )
+from agent.routing import (
+    COMPLAINT_NODE,
+    HUMAN_ESCALATION_NODE,
+    INTENT_TO_NODE,
+    ORDER_LOOKUP_NODE,
+    RAG_NODE,
+    route_query,
+)
 from agent.state import AgentState, QueryClassification, VALID_INTENTS
 from agent.tools import create_support_ticket, lookup_order
 from rag.retriever import NO_RELEVANT_ANSWER
@@ -264,6 +272,29 @@ class TestAgentToolsAndNodes(unittest.TestCase):
         self.assertEqual(escalation_state["ticket"]["priority"], "high")
         self.assertIn(escalation_state["ticket"]["ticket_id"], escalation_state["answer"])
         self.assertEqual(len(tickets), 2)
+
+
+class TestConditionalRouting(unittest.TestCase):
+    """Step 4 tests for intent-based conditional routing."""
+
+    def test_routes_every_valid_intent_to_expected_node(self) -> None:
+        expected_routes = {
+            "knowledge_query": RAG_NODE,
+            "order_tracking": ORDER_LOOKUP_NODE,
+            "complaint": COMPLAINT_NODE,
+            "human_escalation": HUMAN_ESCALATION_NODE,
+        }
+        self.assertEqual(set(INTENT_TO_NODE), set(VALID_INTENTS))
+
+        for intent, expected_node in expected_routes.items():
+            with self.subTest(intent=intent):
+                self.assertEqual(route_query({"intent": intent}), expected_node)
+
+    def test_rejects_missing_or_unsupported_intent(self) -> None:
+        for bad_state in ({}, {"intent": None}, {"intent": "unknown_intent"}):
+            with self.subTest(bad_state=bad_state):
+                with self.assertRaises(ValueError):
+                    route_query(bad_state)  # type: ignore[arg-type]
 
 
 if __name__ == "__main__":
