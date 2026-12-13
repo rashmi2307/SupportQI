@@ -3,6 +3,7 @@
 from fastapi import APIRouter, Header, HTTPException, Request
 
 from agent.graph import run_agent
+from backend.dependencies import resolve_customer_id
 from backend.schemas import ChatRequest, ChatResponse, SourceReferenceSchema
 
 
@@ -16,10 +17,10 @@ def chat(
     x_customer_id: str | None = Header(default=None, alias="X-Customer-Id"),
 ) -> ChatResponse:
     """Process a customer query through the compiled LangGraph support agent."""
-    effective_customer_id = payload.customer_id or (
-        x_customer_id.strip()
-        if isinstance(x_customer_id, str) and x_customer_id.strip()
-        else None
+    effective_customer_id = resolve_customer_id(
+        payload.customer_id,
+        x_customer_id,
+        required=False,
     )
 
     try:

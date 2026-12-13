@@ -281,5 +281,68 @@ class TestOrdersEndpoint(unittest.TestCase):
         self.assertEqual(conflicting_identity.status_code, 400)
 
 
+class TestTicketsEndpoint(unittest.TestCase):
+    """Step 4 tests for POST /tickets and GET /tickets/{ticket_id}."""
+
+    def test_create_and_retrieve_ticket_in_sqlite(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            application = create_app(db_path=Path(tmp_dir) / "tickets_api.db")
+            with TestClient(application) as client:
+                seeded = client.get("/tickets/tkt001")
+                created = client.post(
+                    "/tickets",
+                    json={
+                        "customer_issue": "Delayed shipping on laptop",
+                        "order_id": "ord1024",
+                        "customer_id": "CUST100",
+                    },
+                )
+                fetched_owner = client.get(
+                    "/tickets/TKT003",
+                    headers={"X-Customer-Id": "CUST100"},
+                )
+                fetched_other = client.get(
+                    "/tickets/TKT003",
+                    headers={"X-Customer-Id": "CUST101"},
+                )
+
+        self.assertEqual(seeded.status_code, 200)
+        self.assertEqual(seeded.json()["ticket_id"], "TKT001")
+        self.assertEqual(seeded.json()["status"], "Open")
+
+        self.assertEqual(created.status_code, 201)
+        self.assertEqual(created.json()["ticket_id"], "TKT003")
+        self.assertEqual(created.json()["order_id"], "ORD1024")
+        self.assertEqual(created.json()["status"], "Open")
+
+        self.assertEqual(fetched_owner.status_code, 200)
+        self.assertEqual(fetched_owner.json()["customer_issue"], "Delayed shipping on laptop")
+        self.assertEqual(fetched_other.status_code, 404)
+
+    def test_ticket_endpoints_validate_inputs_and_ownership(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            application = create_app(db_path=Path(tmp_dir) / "tickets_guard.db")
+            with TestClient(application) as client:
+                blank_issue = client.post("/tickets", json={"customer_issue": "   "})
+                bad_order = client.post(
+                    "/tickets",
+                    json={"customer_issue": "Late parcel", "order_id": "BAD"},
+                )
+                cross_customer_order = client.post(
+                    "/tickets",
+                    json={
+                        "customer_issue": "Checking someone else's order",
+                        "order_id": "ORD1025",
+                        "customer_id": "CUST100",
+                    },
+                )
+                missing_ticket = client.get("/tickets/TKT999")
+
+        self.assertEqual(blank_issue.status_code, 422)
+        self.assertEqual(bad_order.status_code, 400)
+        self.assertEqual(cross_customer_order.status_code, 403)
+        self.assertEqual(missing_ticket.status_code, 404)
+
+
 if __name__ == "__main__":
     unittest.main()
